@@ -1208,6 +1208,7 @@ public class MainActivity extends Activity {
         if (api.isWakeWordEnabled()) {
             api.setWakeWordEnabled(false);
             stopService(new Intent(this, VoiceWakeService.class));
+            if (voicePanel != null) voicePanel.setVisibility(View.GONE);
             showToast("Écoute permanente désactivée.");
             return;
         }
@@ -1216,8 +1217,15 @@ public class MainActivity extends Activity {
             showToast("L’écoute permanente nécessite la reconnaissance vocale hors ligne d’Android 12 ou ultérieur.");
             return;
         }
-        pendingWakeWordEnable = true;
-        requestVoicePermissions();
+        new AlertDialog.Builder(this)
+                .setTitle("Activer « Ok Jarvis »")
+                .setMessage("Le microphone reste actif en arrière-plan. Le mot-clé est reconnu hors ligne sur ce téléphone; une notification persistante indique l’écoute. Désactivez-la ici ou depuis la notification.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Activer", (dialog, which) -> {
+                    pendingWakeWordEnable = true;
+                    requestVoicePermissions();
+                })
+                .show();
     }
 
     private void startVoiceCapture() {
@@ -1329,6 +1337,17 @@ public class MainActivity extends Activity {
     }
 
     private void showVersionInfo() {
+        if (availableUpdate != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Mise à jour disponible")
+                    .setMessage("Version installée : " + BuildConfig.VERSION_NAME
+                            + "\nNouvelle version : " + availableUpdate.version)
+                    .setNegativeButton("Fermer", null)
+                    .setPositiveButton("Télécharger", (dialog, which) ->
+                            downloadUpdate(availableUpdate))
+                    .show();
+            return;
+        }
         String current = "Version installée : " + BuildConfig.VERSION_NAME
                 + " (" + BuildConfig.VERSION_CODE + ").\n"
                 + "Les versions sont vérifiées auprès des Releases GitHub officielles JARVIS.";

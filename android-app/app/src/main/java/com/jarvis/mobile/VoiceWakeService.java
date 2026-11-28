@@ -294,8 +294,10 @@ public final class VoiceWakeService extends Service {
         sendState("Vous : " + command);
         requests.execute(() -> {
             String error = null;
-            String conversationId = pendingConversationId;
-            String model = pendingModel;
+            String conversationId = api.getActiveConversationId();
+            if (conversationId.isEmpty()) conversationId = pendingConversationId;
+            String model = api.getSelectedModel();
+            if (model.isEmpty()) model = pendingModel;
             StringBuilder answer = new StringBuilder();
             try {
                 if (conversationId == null || conversationId.isEmpty()) {

@@ -63,7 +63,9 @@ final class AppUpdater {
             String url = null;
             for (int i = 0; i < assets.length(); i++) {
                 JSONObject asset = assets.optJSONObject(i);
-                if (asset != null && APK_ASSET_NAME.equals(asset.optString("name"))) {
+                if (asset != null && APK_ASSET_NAME.equals(asset.optString("name"))
+                        && "uploaded".equals(asset.optString("state"))
+                        && asset.optLong("size", 0) > 0) {
                     url = asset.optString("browser_download_url", "");
                     break;
                 }

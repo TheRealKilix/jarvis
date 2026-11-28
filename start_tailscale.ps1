@@ -2,6 +2,12 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 $port = 3000
+$apiSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot "app\interfaces\chat_api.py") -Raw
+$uiVersionMatch = [regex]::Match($apiSource, "UI_VERSION\s*=\s*['""]([^'""]+)['""]")
+if (-not $uiVersionMatch.Success) {
+    throw "Impossible de déterminer la version de l'interface JARVIS."
+}
+$uiVersion = $uiVersionMatch.Groups[1].Value
 $tailscaleCommand = Get-Command tailscale -ErrorAction SilentlyContinue
 if (-not $tailscaleCommand) {
     throw "Tailscale n'est pas dans le PATH. Installez Tailscale puis reconnectez ce PC au tailnet."
@@ -62,6 +68,9 @@ try {
         }
     } else {
         Write-Host "Réutilisation du serveur JARVIS déjà actif sur le port $port."
+    }
+    if ($serverInfo.ui_version -ne $uiVersion) {
+        throw "Un ancien serveur JARVIS occupe le port $port. Arrêtez-le avant de relancer start.bat."
     }
 
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 10

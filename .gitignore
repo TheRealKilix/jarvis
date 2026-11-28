@@ -71,4 +71,6 @@ Thumbs.db
 android-app/.gradle/
 android-app/local.properties
 android-app/**/build/
+*.jks
+*.keystore
 Jarvis.apk
