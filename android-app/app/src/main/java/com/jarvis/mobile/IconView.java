@@ -43,6 +43,7 @@ final class IconView extends View {
             case "send" -> drawSend(canvas);
             case "more" -> drawMore(canvas);
             case "close" -> drawClose(canvas);
+            case "edit" -> drawEdit(canvas);
             case "settings" -> drawSettings(canvas);
             case "copy" -> drawCopy(canvas);
             case "mic" -> drawMic(canvas);
@@ -82,6 +83,18 @@ final class IconView extends View {
     private void drawClose(Canvas canvas) {
         canvas.drawLine(6, 6, 18, 18, paint);
         canvas.drawLine(18, 6, 6, 18, paint);
+    }
+
+    private void drawEdit(Canvas canvas) {
+        Path pencil = new Path();
+        pencil.moveTo(5, 17);
+        pencil.lineTo(15, 7);
+        pencil.lineTo(18, 10);
+        pencil.lineTo(8, 20);
+        pencil.lineTo(4, 21);
+        pencil.close();
+        canvas.drawPath(pencil, paint);
+        canvas.drawLine(13, 9, 16, 12, paint);
     }
 
     private void drawSettings(Canvas canvas) {

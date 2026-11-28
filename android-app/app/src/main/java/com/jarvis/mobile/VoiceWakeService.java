@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
 public final class VoiceWakeService extends Service {
     static final String ACTION_LISTEN_ONCE = "com.jarvis.mobile.action.LISTEN_ONCE";
     static final String ACTION_WAKE_ALWAYS = "com.jarvis.mobile.action.WAKE_ALWAYS";
+    static final String ACTION_CANCEL_CAPTURE = "com.jarvis.mobile.action.CANCEL_CAPTURE";
     static final String ACTION_STOP = "com.jarvis.mobile.action.STOP_VOICE";
     static final String ACTION_VOICE_EVENT = "com.jarvis.mobile.action.VOICE_EVENT";
     static final String EXTRA_CONVERSATION_ID = "conversation_id";
@@ -54,6 +55,9 @@ public final class VoiceWakeService extends Service {
     private static final Pattern WAKE_PATTERN = Pattern.compile(
             "^\\s*(?:(?:ok|okay)[\\s,.:;!?-]+)?jarvis\\b[\\s,.:;!?-]*(.*)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern END_SESSION_PATTERN = Pattern.compile(
+            "^\\s*merci(?:\\s+beaucoup)?[\\s,.:;!?-]+jarvis[\\s,.:;!?-]*$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern MARKDOWN_CODE = Pattern.compile("```[\\s\\S]*?```|`[^`]*`");
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -65,6 +69,7 @@ public final class VoiceWakeService extends Service {
     private boolean alwaysOn;
     private boolean listenOnce;
     private boolean awaitingCommand;
+    private boolean conversationActive;
     private boolean listening;
     private boolean stopped;
     private boolean onlineFallback;
@@ -108,6 +113,10 @@ public final class VoiceWakeService extends Service {
             stopListeningService(true);
             return START_NOT_STICKY;
         }
+        if (ACTION_CANCEL_CAPTURE.equals(action)) {
+            endCurrentCapture();
+            return alwaysOn ? START_STICKY : START_NOT_STICKY;
+        }
         if (ACTION_WAKE_ALWAYS.equals(action)) {
             alwaysOn = true;
             listenOnce = false;
@@ -143,6 +152,7 @@ public final class VoiceWakeService extends Service {
     }
 
     private void configureSpeech() {
+        listening = false;
         if (recognizer != null) {
             try {
                 recognizer.cancel();
@@ -245,6 +255,7 @@ public final class VoiceWakeService extends Service {
                     partialWakeText = partial;
                     if (!wakePromptAnnounced) {
                         awaitingCommand = true;
+                        conversationActive = true;
                         main.removeCallbacks(commandTimeout);
                         main.postDelayed(commandTimeout, 18_000);
                         if (!wake.group(1).trim().isEmpty()) {
@@ -365,6 +376,10 @@ public final class VoiceWakeService extends Service {
     private void handleTranscript(String transcript) {
         if (stopped) return;
         String text = transcript == null ? "" : transcript.trim();
+        if (conversationActive && END_SESSION_PATTERN.matcher(text).matches()) {
+            endConversation();
+            return;
+        }
         if (listenOnce) {
             if (text.isEmpty()) {
                 fail("Je n’ai pas entendu de phrase. Touchez le micro pour réessayer.");
@@ -374,6 +389,22 @@ public final class VoiceWakeService extends Service {
             return;
         }
         Matcher wake = WAKE_PATTERN.matcher(text);
+        if (conversationActive) {
+            if (text.isEmpty()) {
+                startRecognition(300);
+            } else if (wake.matches()) {
+                String command = wake.group(1).trim();
+                if (command.isEmpty()) {
+                    requestCommand();
+                    startRecognition(250);
+                } else {
+                    processCommand(command);
+                }
+            } else {
+                processCommand(text);
+            }
+            return;
+        }
         if (awaitingCommand) {
             if (text.isEmpty()) {
                 startRecognition(300);
@@ -409,6 +440,7 @@ public final class VoiceWakeService extends Service {
 
     private void requestCommand() {
         awaitingCommand = true;
+        conversationActive = true;
         main.removeCallbacks(commandTimeout);
         main.postDelayed(commandTimeout, 18_000);
         announceListening();
@@ -538,13 +570,52 @@ public final class VoiceWakeService extends Service {
         } else {
             alwaysOn = api.isWakeWordEnabled();
             listenOnce = false;
-            awaitingCommand = false;
+            awaitingCommand = conversationActive;
             wakePromptAnnounced = false;
             partialWakeText = "";
             thinkingStateSent = false;
-            updateNotification("Écoute active · dites « Ok Jarvis »");
-            sendState("Écoute activée");
+            updateNotification(conversationActive
+                    ? "Dialogue actif · dites votre demande"
+                    : "Écoute active · dites « Ok Jarvis »");
+            sendState(conversationActive ? "JARVIS vous écoute…" : "Écoute activée");
             startRecognition(450);
+        }
+    }
+
+    private void endConversation() {
+        conversationActive = false;
+        awaitingCommand = false;
+        wakePromptAnnounced = false;
+        partialWakeText = "";
+        main.removeCallbacks(commandTimeout);
+        sendState("Dialogue terminé");
+        if (api.isWakeWordEnabled()) {
+            alwaysOn = true;
+            listenOnce = false;
+            updateNotification("Écoute active · dites « Ok Jarvis »");
+            startRecognition(300);
+        } else {
+            stopListeningService(false);
+        }
+    }
+
+    private void endCurrentCapture() {
+        conversationActive = false;
+        awaitingCommand = false;
+        wakePromptAnnounced = false;
+        partialWakeText = "";
+        main.removeCallbacks(commandTimeout);
+        if (api.isWakeWordEnabled()) {
+            alwaysOn = true;
+            listenOnce = false;
+            onlineFallback = false;
+            configureSpeech();
+            updateNotification("Écoute active · dites « Ok Jarvis »");
+            sendState("Écoute active · dites « Ok Jarvis »");
+            startRecognition(300);
+        } else {
+            sendState("Dialogue terminé");
+            stopListeningService(false);
         }
     }
 

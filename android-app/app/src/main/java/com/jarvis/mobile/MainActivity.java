@@ -139,8 +139,10 @@ public class MainActivity extends Activity {
     private boolean receiverRegistered;
     private boolean updateCheckRunning;
     private boolean waitingForInstallPermission;
+    private boolean voiceCaptureActive;
     private AppUpdater.Update availableUpdate;
     private File pendingUpdateFile;
+    private String conversationActionsId;
     private final BroadcastReceiver voiceReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -151,7 +153,19 @@ public class MainActivity extends Activity {
             String conversationId = intent.getStringExtra(VoiceWakeService.EXTRA_CONVERSATION_ID);
             if (VoiceWakeService.EVENT_STATE.equals(type)) {
                 if (text != null && text.equals("Réponse terminée")) {
+                    voiceCaptureActive = false;
                     hideVoiceStatus();
+                } else if (text != null && text.equals("Dialogue terminé")) {
+                    voiceCaptureActive = false;
+                    showVoiceStatus(api.isWakeWordEnabled()
+                            ? "Écoute active · dites « Ok Jarvis »"
+                            : "Dialogue vocal terminé.", api.isWakeWordEnabled());
+                } else if (text != null && text.equals("Écoute désactivée")) {
+                    voiceCaptureActive = false;
+                    showVoiceStatus(text, false);
+                } else if (text != null && text.equals("Écoute activée")) {
+                    voiceCaptureActive = false;
+                    showVoiceStatus(text, true);
                 } else if (text != null && !text.isEmpty()) {
                     boolean active = text.contains("écoute")
                             || text.contains("réfléchit")
@@ -168,6 +182,7 @@ public class MainActivity extends Activity {
                     loadConversationList();
                 }
             } else if (VoiceWakeService.EVENT_ERROR.equals(type)) {
+                voiceCaptureActive = false;
                 showVoiceStatus(response == null
                         ? "La reconnaissance vocale a échoué." : response, false);
             }
@@ -1019,6 +1034,7 @@ public class MainActivity extends Activity {
             showToast("Attendez la fin de la réponse en cours.");
             return;
         }
+        conversationActionsId = null;
         closeDrawer();
         network.execute(() -> {
             try {
@@ -1044,6 +1060,7 @@ public class MainActivity extends Activity {
             showToast("Attendez la fin de la réponse en cours.");
             return;
         }
+        conversationActionsId = null;
         closeDrawer();
         network.execute(() -> {
             try {
@@ -1101,6 +1118,7 @@ public class MainActivity extends Activity {
             LinearLayout row = horizontal();
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBackground(roundRect(id.equals(activeConversationId)
+                    || id.equals(conversationActionsId)
                     ? SURFACE_RAISED : android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT, 11));
             TextView titleView = label(title, 13, id.equals(activeConversationId) ? TEXT : 0xffc1c8d1,
                     Typeface.NORMAL);
@@ -1108,25 +1126,39 @@ public class MainActivity extends Activity {
             titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             titleView.setPadding(dp(10), dp(11), dp(3), dp(11));
             row.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
-            IconView more = new IconView(this, "more", MUTED);
-            more.setContentDescription("Actions de conversation");
-            more.setOnClickListener(view -> showConversationActions(id, title));
-            row.addView(more, new LinearLayout.LayoutParams(dp(34), dp(42)));
+            if (id.equals(conversationActionsId)) {
+                addConversationActionIcon(row, "edit", "Renommer la conversation",
+                        view -> renameConversation(id, title));
+                addConversationActionIcon(row, "close", "Supprimer la conversation",
+                        view -> confirmDeleteConversation(id, title));
+            }
             row.setOnClickListener(view -> selectConversation(id));
+            row.setOnLongClickListener(view -> {
+                conversationActionsId = id.equals(conversationActionsId) ? null : id;
+                renderConversationList();
+                return true;
+            });
             LinearLayout.LayoutParams params = fullWidth();
             params.bottomMargin = dp(3);
             conversationList.addView(row, params);
         }
     }
 
-    private void showConversationActions(String id, String title) {
-        showCustomMenu(title, new String[]{"Renommer", "Supprimer", "Annuler"},
-                new Runnable[]{
-                        () -> renameConversation(id, title),
-                        () -> confirmDeleteConversation(id, title),
-                        () -> {
-                        }
-                });
+    private void addConversationActionIcon(
+            LinearLayout parent, String icon, String description, View.OnClickListener action) {
+        FrameLayout button = new FrameLayout(this);
+        button.setContentDescription(description);
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setBackground(ripple());
+        int color = icon.equals("close") ? ERROR : MUTED;
+        IconView glyph = new IconView(this, icon, color);
+        button.addView(glyph, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        button.setOnClickListener(view -> {
+            conversationActionsId = null;
+            action.onClick(view);
+        });
+        parent.addView(button, new LinearLayout.LayoutParams(dp(38), dp(42)));
     }
 
     private void renameConversation(String id, String oldTitle) {
@@ -1281,6 +1313,7 @@ public class MainActivity extends Activity {
                         activeConversationId == null ? "" : activeConversationId)
                 .putExtra(VoiceWakeService.EXTRA_MODEL, selectedModel);
         if (keepListening) api.setWakeWordEnabled(true);
+        voiceCaptureActive = !keepListening;
         showVoiceStatus(keepListening
                 ? "Écoute active · dites « Ok Jarvis »"
                 : "JARVIS vous écoute…", true);
@@ -1317,12 +1350,28 @@ public class MainActivity extends Activity {
     }
 
     private void stopVoiceInteraction() {
-        boolean keepListening = api.isWakeWordEnabled();
-        if (keepListening) api.setWakeWordEnabled(false);
-        stopService(new Intent(this, VoiceWakeService.class));
-        showVoiceStatus(keepListening
-                ? "Écoute permanente désactivée."
-                : "Écoute arrêtée.", false);
+        if (voiceCaptureActive) {
+            Intent cancel = new Intent(this, VoiceWakeService.class)
+                    .setAction(VoiceWakeService.ACTION_CANCEL_CAPTURE);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(cancel);
+                else startService(cancel);
+            } catch (RuntimeException exception) {
+                showVoiceStatus("Impossible d’arrêter le dialogue : "
+                        + exception.getMessage(), false);
+            }
+            voiceCaptureActive = false;
+            showVoiceStatus(api.isWakeWordEnabled()
+                    ? "Écoute active · dites « Ok Jarvis »"
+                    : "Écoute arrêtée.", api.isWakeWordEnabled());
+        } else {
+            boolean wakeEnabled = api.isWakeWordEnabled();
+            if (wakeEnabled) api.setWakeWordEnabled(false);
+            stopService(new Intent(this, VoiceWakeService.class));
+            showVoiceStatus(wakeEnabled
+                    ? "Écoute permanente désactivée."
+                    : "Écoute arrêtée.", false);
+        }
         if (settingsOpen) buildSettingsScreen();
     }
 
@@ -1678,6 +1727,7 @@ public class MainActivity extends Activity {
         customModal = new FrameLayout(this);
         customModal.setBackgroundColor(0xc9000000);
         customModal.setClickable(true);
+        customModal.setElevation(dp(32));
         LinearLayout card = vertical();
         card.setPadding(dp(20), dp(18), dp(20), dp(16));
         card.setBackground(roundRect(SURFACE, BORDER, 20));
@@ -1688,6 +1738,7 @@ public class MainActivity extends Activity {
         TextView heading = label(title, 19, TEXT, Typeface.BOLD);
         card.addView(heading, fullWidth());
         root.addView(customModal, new FrameLayout.LayoutParams(-1, -1));
+        customModal.bringToFront();
         return customModal;
     }
 
