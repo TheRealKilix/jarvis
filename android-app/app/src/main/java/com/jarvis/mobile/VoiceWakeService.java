@@ -69,35 +69,27 @@ public final class VoiceWakeService extends Service {
     private boolean stopped;
     private boolean onlineFallback;
     private boolean thinkingStateSent;
-    private boolean suppressCancelledCallbacks;
+    private boolean wakePromptAnnounced;
+    private boolean offlineRecognitionAvailable;
     private String partialWakeText = "";
+    private long wakeRetryDelay = 1200;
     private String pendingConversationId;
     private String pendingModel;
     private String notificationText = "Dites « Ok Jarvis » pour parler.";
     private final Runnable commandTimeout = () -> {
         if (!awaitingCommand || stopped) return;
         awaitingCommand = false;
+        wakePromptAnnounced = false;
+        partialWakeText = "";
         updateNotification("Écoute active · dites « Ok Jarvis »");
         startRecognition(300);
     };
     private final Runnable wakePromptAfterPartial = () -> {
-        if (stopped || !alwaysOn || awaitingCommand || partialWakeText.isEmpty()) return;
+        if (stopped || !alwaysOn || !awaitingCommand || wakePromptAnnounced
+                || partialWakeText.isEmpty()) return;
         Matcher wake = WAKE_PATTERN.matcher(partialWakeText);
         if (!wake.matches() || !wake.group(1).trim().isEmpty()) return;
-        partialWakeText = "";
-        awaitingCommand = true;
-        main.removeCallbacks(commandTimeout);
-        main.postDelayed(commandTimeout, 18_000);
-        suppressCancelledCallbacks = true;
-        main.postDelayed(() -> suppressCancelledCallbacks = false, 1200);
-        listening = false;
-        if (recognizer != null) {
-            try {
-                recognizer.cancel();
-            } catch (RuntimeException ignored) {
-                suppressCancelledCallbacks = false;
-            }
-        }
+        wakePromptAnnounced = true;
         announceListening();
     };
 
@@ -161,7 +153,9 @@ public final class VoiceWakeService extends Service {
             recognizer = null;
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return;
-        if (alwaysOn && !onlineFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        offlineRecognitionAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+        if (!onlineFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
         } else {
@@ -206,31 +200,31 @@ public final class VoiceWakeService extends Service {
             public void onError(int error) {
                 listening = false;
                 if (stopped) return;
-                if (suppressCancelledCallbacks) {
-                    suppressCancelledCallbacks = false;
-                    return;
-                }
-                if (alwaysOn && !onlineFallback && isNetworkError(error)) {
+                if (!onlineFallback && isNetworkError(error)) {
                     onlineFallback = true;
                     configureSpeech();
-                    updateNotification("Service vocal Android · dites « Ok Jarvis »");
+                    if (alwaysOn) {
+                        updateNotification("Service vocal Android · dites « Ok Jarvis »");
+                    } else {
+                        updateNotification("Reconnaissance vocale Android…");
+                        sendState("Reconnaissance vocale Android…");
+                    }
                     startRecognition(150);
                     return;
                 }
                 if (listenOnce) {
                     fail(speechError(error));
                 } else {
-                    startRecognition(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1400 : 800);
+                    wakeRetryDelay = Math.min(4000,
+                            wakeRetryDelay + (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                                    ? 900 : 500));
+                    startRecognition(wakeRetryDelay);
                 }
             }
 
             @Override
             public void onResults(Bundle results) {
                 listening = false;
-                if (suppressCancelledCallbacks) {
-                    suppressCancelledCallbacks = false;
-                    return;
-                }
                 main.removeCallbacks(wakePromptAfterPartial);
                 partialWakeText = "";
                 ArrayList<String> phrases = results == null
@@ -240,20 +234,34 @@ public final class VoiceWakeService extends Service {
 
             @Override
             public void onPartialResults(Bundle partialResults) {
-                if (stopped || !alwaysOn || awaitingCommand || suppressCancelledCallbacks) return;
+                if (stopped || !alwaysOn || wakePromptAnnounced) return;
                 ArrayList<String> phrases = partialResults == null
                         ? null : partialResults.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
                 String partial = phrases == null || phrases.isEmpty()
                         ? "" : phrases.get(0).trim();
                 Matcher wake = WAKE_PATTERN.matcher(partial);
-                if (wake.matches() && wake.group(1).trim().isEmpty()) {
+                if (wake.matches()) {
                     partialWakeText = partial;
-                    main.removeCallbacks(wakePromptAfterPartial);
-                    main.postDelayed(wakePromptAfterPartial, 350);
+                    if (!wakePromptAnnounced) {
+                        awaitingCommand = true;
+                        main.removeCallbacks(commandTimeout);
+                        main.postDelayed(commandTimeout, 18_000);
+                        if (!wake.group(1).trim().isEmpty()) {
+                            wakePromptAnnounced = true;
+                            announceListening();
+                        } else {
+                            main.removeCallbacks(wakePromptAfterPartial);
+                            main.postDelayed(wakePromptAfterPartial, 250);
+                        }
+                    }
                 } else {
                     partialWakeText = "";
-                    main.removeCallbacks(wakePromptAfterPartial);
+                    if (!wakePromptAnnounced) {
+                        awaitingCommand = false;
+                        main.removeCallbacks(commandTimeout);
+                        main.removeCallbacks(wakePromptAfterPartial);
+                    }
                 }
             }
 
@@ -338,13 +346,13 @@ public final class VoiceWakeService extends Service {
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.FRANCE.toLanguageTag());
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,
-                    alwaysOn && !onlineFallback);
+                    !onlineFallback && offlineRecognitionAvailable);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, alwaysOn);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    awaitingCommand ? 700 : alwaysOn ? 900 : 650);
+                    awaitingCommand ? 1600 : alwaysOn ? 1400 : 1600);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    awaitingCommand ? 350 : alwaysOn ? 450 : 300);
+                    awaitingCommand ? 800 : alwaysOn ? 700 : 800);
             try {
                 recognizer.startListening(intent);
             } catch (RuntimeException exception) {
@@ -359,15 +367,26 @@ public final class VoiceWakeService extends Service {
         String text = transcript == null ? "" : transcript.trim();
         if (listenOnce) {
             if (text.isEmpty()) {
-                fail("Je n’ai pas entendu de phrase. Réessayez.");
+                fail("Je n’ai pas entendu de phrase. Touchez le micro pour réessayer.");
             } else {
                 processCommand(text);
             }
             return;
         }
+        Matcher wake = WAKE_PATTERN.matcher(text);
         if (awaitingCommand) {
             if (text.isEmpty()) {
                 startRecognition(300);
+                return;
+            }
+            if (wake.matches()) {
+                String command = wake.group(1).trim();
+                if (command.isEmpty()) {
+                    requestCommand();
+                    startRecognition(250);
+                } else {
+                    processCommand(command);
+                }
                 return;
             }
             awaitingCommand = false;
@@ -376,9 +395,8 @@ public final class VoiceWakeService extends Service {
             return;
         }
 
-        Matcher wake = WAKE_PATTERN.matcher(text);
         if (!wake.matches()) {
-            startRecognition(250);
+            startRecognition(900);
             return;
         }
         String command = wake.group(1).trim();
@@ -394,16 +412,18 @@ public final class VoiceWakeService extends Service {
         main.removeCallbacks(commandTimeout);
         main.postDelayed(commandTimeout, 18_000);
         announceListening();
+        wakePromptAnnounced = true;
     }
 
     private void announceListening() {
         updateNotification("JARVIS vous écoute…");
         sendState("JARVIS vous écoute…");
         showListeningAlert();
-        speak("Je vous écoute.", false);
     }
 
     private void processCommand(String command) {
+        awaitingCommand = false;
+        main.removeCallbacks(commandTimeout);
         if (command.isEmpty()) {
             if (alwaysOn) startRecognition(250);
             else stopListeningService(false);
@@ -513,11 +533,14 @@ public final class VoiceWakeService extends Service {
     private void afterReply() {
         if (stopped) return;
         if (listenOnce && !api.isWakeWordEnabled()) {
+            sendState("Réponse terminée");
             stopListeningService(false);
         } else {
             alwaysOn = api.isWakeWordEnabled();
             listenOnce = false;
             awaitingCommand = false;
+            wakePromptAnnounced = false;
+            partialWakeText = "";
             thinkingStateSent = false;
             updateNotification("Écoute active · dites « Ok Jarvis »");
             sendState("Écoute activée");
@@ -528,8 +551,8 @@ public final class VoiceWakeService extends Service {
     private void fail(String message) {
         sendEvent(EVENT_ERROR, "", message, "");
         if (alwaysOn && recognizer != null) {
-            updateNotification("Reconnaissance vocale indisponible");
-            main.postDelayed(() -> startRecognition(2000), 2000);
+            updateNotification("Écoute active · dites « Ok Jarvis »");
+            main.postDelayed(() -> startRecognition(1600), 1600);
         } else {
             stopListeningService(false);
         }
