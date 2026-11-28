@@ -10,8 +10,8 @@ android {
         applicationId 'com.jarvis.mobile'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '1.1.0'
+        versionCode 3
+        versionName '1.2.0'
         buildConfigField 'String', 'DEFAULT_SERVER_URL', '"https://ideapadgaming.tailbc57c4.ts.net"'
     }
 

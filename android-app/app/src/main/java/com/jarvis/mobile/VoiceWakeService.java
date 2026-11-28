@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,12 +20,14 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -44,9 +48,11 @@ public final class VoiceWakeService extends Service {
     static final String EVENT_ERROR = "error";
 
     private static final String CHANNEL_ID = "jarvis_voice_listener";
+    private static final String ALERT_CHANNEL_ID = "jarvis_voice_alerts";
     private static final int NOTIFICATION_ID = 4107;
+    private static final int ALERT_NOTIFICATION_ID = 4108;
     private static final Pattern WAKE_PATTERN = Pattern.compile(
-            "^\\s*(?:(?:ok|okay)\\s+)?jarvis\\b[\\s,.:;!?-]*(.*)$",
+            "^\\s*(?:(?:ok|okay)[\\s,.:;!?-]+)?jarvis\\b[\\s,.:;!?-]*(.*)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern MARKDOWN_CODE = Pattern.compile("```[\\s\\S]*?```|`[^`]*`");
 
@@ -61,15 +67,38 @@ public final class VoiceWakeService extends Service {
     private boolean awaitingCommand;
     private boolean listening;
     private boolean stopped;
+    private boolean onlineFallback;
+    private boolean thinkingStateSent;
+    private boolean suppressCancelledCallbacks;
+    private String partialWakeText = "";
     private String pendingConversationId;
     private String pendingModel;
-    private String notificationText = "Dites « Jarvis » pour parler.";
-
+    private String notificationText = "Dites « Ok Jarvis » pour parler.";
     private final Runnable commandTimeout = () -> {
         if (!awaitingCommand || stopped) return;
         awaitingCommand = false;
-        updateNotification("Écoute active · dites « Jarvis »");
+        updateNotification("Écoute active · dites « Ok Jarvis »");
         startRecognition(300);
+    };
+    private final Runnable wakePromptAfterPartial = () -> {
+        if (stopped || !alwaysOn || awaitingCommand || partialWakeText.isEmpty()) return;
+        Matcher wake = WAKE_PATTERN.matcher(partialWakeText);
+        if (!wake.matches() || !wake.group(1).trim().isEmpty()) return;
+        partialWakeText = "";
+        awaitingCommand = true;
+        main.removeCallbacks(commandTimeout);
+        main.postDelayed(commandTimeout, 18_000);
+        suppressCancelledCallbacks = true;
+        main.postDelayed(() -> suppressCancelledCallbacks = false, 1200);
+        listening = false;
+        if (recognizer != null) {
+            try {
+                recognizer.cancel();
+            } catch (RuntimeException ignored) {
+                suppressCancelledCallbacks = false;
+            }
+        }
+        announceListening();
     };
 
     @Override
@@ -77,7 +106,6 @@ public final class VoiceWakeService extends Service {
         super.onCreate();
         api = new JarvisApi(this);
         createNotificationChannel();
-        configureSpeech();
         configureTextToSpeech();
     }
 
@@ -107,10 +135,12 @@ public final class VoiceWakeService extends Service {
             return START_NOT_STICKY;
         }
 
+        onlineFallback = false;
         notificationText = alwaysOn
-                ? "Micro actif sur l’appareil · dites « Jarvis »"
-                : "Touchez pour parler à JARVIS";
+                ? "Écoute active · dites « Ok Jarvis »"
+                : "JARVIS va vous écouter.";
         startForegroundCompat(buildNotification());
+        configureSpeech();
         if (recognizer == null) {
             fail("La reconnaissance vocale est indisponible sur cet appareil.");
             stopListeningService(true);
@@ -121,22 +151,33 @@ public final class VoiceWakeService extends Service {
     }
 
     private void configureSpeech() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) return;
+        if (recognizer != null) {
+            try {
+                recognizer.cancel();
+                recognizer.destroy();
+            } catch (RuntimeException ignored) {
+                // The recognizer may already have released its audio session.
+            }
+            recognizer = null;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return;
+        if (alwaysOn && !onlineFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
-        } else if (!api.isWakeWordEnabled()) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         } else {
-            return;
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         }
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override
             public void onReadyForSpeech(Bundle params) {
                 listening = true;
-                updateNotification(awaitingCommand
-                        ? "Je vous écoute…"
-                        : alwaysOn ? "Micro actif · dites « Jarvis »" : "Parlez maintenant…");
-                sendState(awaitingCommand ? "Je vous écoute…" : "Micro ouvert…");
+                thinkingStateSent = false;
+                String state = awaitingCommand || listenOnce
+                        ? "JARVIS vous écoute…"
+                        : "Écoute active · dites « Ok Jarvis »";
+                updateNotification(state);
+                sendState(state);
+                if (listenOnce) showListeningAlert();
             }
 
             @Override
@@ -154,14 +195,28 @@ public final class VoiceWakeService extends Service {
             @Override
             public void onEndOfSpeech() {
                 listening = false;
-                updateNotification("Transcription…");
-                sendState("Transcription…");
+                if (listenOnce || awaitingCommand) {
+                    thinkingStateSent = true;
+                    updateNotification("JARVIS réfléchit…");
+                    sendState("JARVIS réfléchit…");
+                }
             }
 
             @Override
             public void onError(int error) {
                 listening = false;
                 if (stopped) return;
+                if (suppressCancelledCallbacks) {
+                    suppressCancelledCallbacks = false;
+                    return;
+                }
+                if (alwaysOn && !onlineFallback && isNetworkError(error)) {
+                    onlineFallback = true;
+                    configureSpeech();
+                    updateNotification("Service vocal Android · dites « Ok Jarvis »");
+                    startRecognition(150);
+                    return;
+                }
                 if (listenOnce) {
                     fail(speechError(error));
                 } else {
@@ -172,6 +227,12 @@ public final class VoiceWakeService extends Service {
             @Override
             public void onResults(Bundle results) {
                 listening = false;
+                if (suppressCancelledCallbacks) {
+                    suppressCancelledCallbacks = false;
+                    return;
+                }
+                main.removeCallbacks(wakePromptAfterPartial);
+                partialWakeText = "";
                 ArrayList<String> phrases = results == null
                         ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 handleTranscript(phrases == null || phrases.isEmpty() ? "" : phrases.get(0));
@@ -179,6 +240,21 @@ public final class VoiceWakeService extends Service {
 
             @Override
             public void onPartialResults(Bundle partialResults) {
+                if (stopped || !alwaysOn || awaitingCommand || suppressCancelledCallbacks) return;
+                ArrayList<String> phrases = partialResults == null
+                        ? null : partialResults.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+                String partial = phrases == null || phrases.isEmpty()
+                        ? "" : phrases.get(0).trim();
+                Matcher wake = WAKE_PATTERN.matcher(partial);
+                if (wake.matches() && wake.group(1).trim().isEmpty()) {
+                    partialWakeText = partial;
+                    main.removeCallbacks(wakePromptAfterPartial);
+                    main.postDelayed(wakePromptAfterPartial, 350);
+                } else {
+                    partialWakeText = "";
+                    main.removeCallbacks(wakePromptAfterPartial);
+                }
             }
 
             @Override
@@ -190,10 +266,18 @@ public final class VoiceWakeService extends Service {
     private void configureTextToSpeech() {
         textToSpeech = new TextToSpeech(this, status -> {
             if (status != TextToSpeech.SUCCESS) return;
-            int languageStatus = textToSpeech.setLanguage(Locale.FRANCE);
+            Voice bestFrenchVoice = bestFrenchVoice(textToSpeech.getVoices());
+            int languageStatus;
+            if (bestFrenchVoice != null) {
+                textToSpeech.setVoice(bestFrenchVoice);
+                languageStatus = textToSpeech.setLanguage(bestFrenchVoice.getLocale());
+            } else {
+                languageStatus = textToSpeech.setLanguage(Locale.FRANCE);
+            }
             ttsReady = languageStatus != TextToSpeech.LANG_MISSING_DATA
                     && languageStatus != TextToSpeech.LANG_NOT_SUPPORTED;
-            textToSpeech.setSpeechRate(0.96f);
+            textToSpeech.setSpeechRate(1f);
+            textToSpeech.setPitch(1f);
             textToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override
                 public void onStart(String utteranceId) {
@@ -220,6 +304,31 @@ public final class VoiceWakeService extends Service {
         });
     }
 
+    private Voice bestFrenchVoice(Set<Voice> voices) {
+        if (voices == null) return null;
+        Voice best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (Voice voice : voices) {
+            Locale locale = voice.getLocale();
+            if (!"fr".equals(locale.getLanguage())) continue;
+            int score = voice.getQuality() * 100 - voice.getLatency() * 10;
+            if ("FR".equalsIgnoreCase(locale.getCountry())) score += 1000;
+            if (voice.isNetworkConnectionRequired()) score += 10;
+            if (score > bestScore) {
+                best = voice;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private boolean isNetworkError(int error) {
+        return error == SpeechRecognizer.ERROR_NETWORK
+                || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                || error == SpeechRecognizer.ERROR_SERVER
+                || error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED;
+    }
+
     private void startRecognition(long delayMillis) {
         if (stopped || recognizer == null || listening) return;
         main.postDelayed(() -> {
@@ -228,15 +337,14 @@ public final class VoiceWakeService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.FRANCE.toLanguageTag());
-            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,
+                    alwaysOn && !onlineFallback);
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, alwaysOn);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            if (alwaysOn || awaitingCommand) {
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                        awaitingCommand ? 3500 : 1400);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                        awaitingCommand ? 1800 : 800);
-            }
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    awaitingCommand ? 700 : alwaysOn ? 900 : 650);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    awaitingCommand ? 350 : alwaysOn ? 450 : 300);
             try {
                 recognizer.startListening(intent);
             } catch (RuntimeException exception) {
@@ -278,9 +386,20 @@ public final class VoiceWakeService extends Service {
             processCommand(command);
             return;
         }
+        requestCommand();
+    }
+
+    private void requestCommand() {
         awaitingCommand = true;
         main.removeCallbacks(commandTimeout);
         main.postDelayed(commandTimeout, 18_000);
+        announceListening();
+    }
+
+    private void announceListening() {
+        updateNotification("JARVIS vous écoute…");
+        sendState("JARVIS vous écoute…");
+        showListeningAlert();
         speak("Je vous écoute.", false);
     }
 
@@ -290,8 +409,9 @@ public final class VoiceWakeService extends Service {
             else stopListeningService(false);
             return;
         }
-        updateNotification("JARVIS prépare une réponse…");
-        sendState("Vous : " + command);
+        updateNotification("JARVIS réfléchit…");
+        if (!thinkingStateSent) sendState("JARVIS réfléchit…");
+        thinkingStateSent = true;
         requests.execute(() -> {
             String error = null;
             String conversationId = api.getActiveConversationId();
@@ -321,7 +441,8 @@ public final class VoiceWakeService extends Service {
                     speak("Je n’ai pas pu obtenir de réponse. " + message, true);
                     return;
                 }
-                sendEvent(EVENT_RESULT, command, result, finalConversationId);
+                updateNotification("JARVIS répond à voix haute…");
+                sendEvent(EVENT_RESULT, "", result, finalConversationId);
                 speak(result, true);
             });
         });
@@ -397,7 +518,8 @@ public final class VoiceWakeService extends Service {
             alwaysOn = api.isWakeWordEnabled();
             listenOnce = false;
             awaitingCommand = false;
-            updateNotification("Micro actif · dites « Jarvis »");
+            thinkingStateSent = false;
+            updateNotification("Écoute active · dites « Ok Jarvis »");
             sendState("Écoute activée");
             startRecognition(450);
         }
@@ -474,8 +596,35 @@ public final class VoiceWakeService extends Service {
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "Écoute vocale JARVIS", NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("Indique lorsque le microphone écoute la phrase de réveil.");
+        NotificationChannel alertChannel = new NotificationChannel(
+                ALERT_CHANNEL_ID, "Alertes vocales JARVIS", NotificationManager.IMPORTANCE_DEFAULT);
+        alertChannel.setDescription("Son de confirmation lorsque JARVIS commence à écouter.");
+        alertChannel.setSound(
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
         NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) manager.createNotificationChannel(channel);
+        if (manager != null) {
+            manager.createNotificationChannel(channel);
+            manager.createNotificationChannel(alertChannel);
+        }
+    }
+
+    private void showListeningAlert() {
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, ALERT_CHANNEL_ID)
+                : new Notification.Builder(this);
+        builder.setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("JARVIS")
+                .setContentText("Je vous écoute.")
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true);
+        if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(3000);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.notify(ALERT_NOTIFICATION_ID, builder.build());
     }
 
     private void startForegroundCompat(Notification notification) {
@@ -531,6 +680,7 @@ public final class VoiceWakeService extends Service {
         main.removeCallbacksAndMessages(null);
         if (recognizer != null) {
             try {
+                recognizer.cancel();
                 recognizer.destroy();
             } catch (RuntimeException ignored) {
                 // The speech service can already have disconnected.

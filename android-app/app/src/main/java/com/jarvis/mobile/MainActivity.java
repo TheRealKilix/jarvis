@@ -113,8 +113,6 @@ public class MainActivity extends Activity {
     private EditText serverInput;
     private TextView serverError;
     private ProgressBar serverProgress;
-    private LinearLayout voicePanel;
-    private TextView voicePanelStatus;
 
     private final List<String> installedModels = new ArrayList<>();
     private JSONArray conversations = new JSONArray();
@@ -144,20 +142,19 @@ public class MainActivity extends Activity {
             String response = intent.getStringExtra(VoiceWakeService.EXTRA_RESPONSE);
             String conversationId = intent.getStringExtra(VoiceWakeService.EXTRA_CONVERSATION_ID);
             if (VoiceWakeService.EVENT_STATE.equals(type)) {
-                showVoicePanel(text == null ? "Écoute vocale active" : text);
+                if (text != null && text.contains("réfléchit")) {
+                    showToast("JARVIS réfléchit…");
+                }
             } else if (VoiceWakeService.EVENT_RESULT.equals(type)) {
-                showVoicePanel("Vous : " + (text == null ? "" : text));
                 if (response != null && !response.isEmpty()) {
                     showToast("JARVIS vous répond à voix haute.");
                 }
                 if (conversationId != null && !conversationId.isEmpty()) {
                     activeConversationId = conversationId;
                     api.setActiveConversationId(conversationId);
-                    selectConversation(conversationId);
                     loadConversationList();
                 }
             } else if (VoiceWakeService.EVENT_ERROR.equals(type)) {
-                showVoicePanel("Mode vocal indisponible");
                 showToast(response == null ? "La reconnaissance vocale a échoué." : response);
             }
         }
@@ -629,21 +626,6 @@ public class MainActivity extends Activity {
         LinearLayout dock = vertical();
         dock.setPadding(dp(13), dp(9), dp(13), dp(13));
         dock.setBackgroundColor(BACKGROUND);
-
-        voicePanel = horizontal();
-        voicePanel.setGravity(Gravity.CENTER_VERTICAL);
-        voicePanel.setPadding(dp(13), dp(9), dp(13), dp(9));
-        voicePanel.setBackground(roundRect(SURFACE, BORDER, 14));
-        voicePanelStatus = label("Mode vocal", 13, ACCENT, Typeface.BOLD);
-        voicePanel.addView(voicePanelStatus, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView voiceMode = textButton("Parler");
-        voiceMode.setTextColor(ACCENT);
-        voicePanel.addView(voiceMode, new LinearLayout.LayoutParams(-2, dp(36)));
-        voiceMode.setOnClickListener(view -> startVoiceCapture());
-        LinearLayout.LayoutParams voiceParams = fullWidth();
-        voiceParams.bottomMargin = dp(8);
-        voicePanel.setVisibility(View.GONE);
-        dock.addView(voicePanel, voiceParams);
 
         modelButton = textButton("Choisir un modèle  ⌄");
         modelButton.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -1208,18 +1190,16 @@ public class MainActivity extends Activity {
         if (api.isWakeWordEnabled()) {
             api.setWakeWordEnabled(false);
             stopService(new Intent(this, VoiceWakeService.class));
-            if (voicePanel != null) voicePanel.setVisibility(View.GONE);
             showToast("Écoute permanente désactivée.");
             return;
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-            showToast("L’écoute permanente nécessite la reconnaissance vocale hors ligne d’Android 12 ou ultérieur.");
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            showToast("Aucun service de reconnaissance vocale Android n’est installé.");
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle("Activer « Ok Jarvis »")
-                .setMessage("Le microphone reste actif en arrière-plan. Le mot-clé est reconnu hors ligne sur ce téléphone; une notification persistante indique l’écoute. Désactivez-la ici ou depuis la notification.")
+                .setMessage("Le microphone restera actif en arrière-plan. La reconnaissance hors ligne sera privilégiée si disponible; sinon ou en cas d’échec, l’audio pourra être transmis au service vocal configuré sur le téléphone. Une notification indique l’écoute. Désactivez-la ici ou depuis les notifications.")
                 .setNegativeButton("Annuler", null)
                 .setPositiveButton("Activer", (dialog, which) -> {
                     pendingWakeWordEnable = true;
@@ -1261,10 +1241,9 @@ public class MainActivity extends Activity {
     }
 
     private void startVoiceService(boolean keepListening) {
-        if (keepListening && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this))) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             api.setWakeWordEnabled(false);
-            showToast("La reconnaissance vocale hors ligne est indisponible sur cet appareil.");
+            showToast("Aucun service de reconnaissance vocale Android n’est installé.");
             return;
         }
         Intent service = new Intent(this, VoiceWakeService.class)
@@ -1275,12 +1254,6 @@ public class MainActivity extends Activity {
                         activeConversationId == null ? "" : activeConversationId)
                 .putExtra(VoiceWakeService.EXTRA_MODEL, selectedModel);
         if (keepListening) api.setWakeWordEnabled(true);
-        if (voicePanel != null) {
-            voicePanel.setVisibility(View.VISIBLE);
-            showVoicePanel(keepListening
-                    ? "Écoute hors ligne active · dites « Jarvis »"
-                    : "Micro ouvert…");
-        }
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
             else startService(service);
@@ -1288,12 +1261,6 @@ public class MainActivity extends Activity {
             if (keepListening) api.setWakeWordEnabled(false);
             showToast("Impossible de démarrer le service vocal : " + exception.getMessage());
         }
-    }
-
-    private void showVoicePanel(String status) {
-        if (voicePanel == null || voicePanelStatus == null) return;
-        voicePanel.setVisibility(View.VISIBLE);
-        voicePanelStatus.setText(status);
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -1486,7 +1453,7 @@ public class MainActivity extends Activity {
                         "Adresse du serveur",
                         api.isWakeWordEnabled()
                                 ? "Désactiver l’écoute « Jarvis »"
-                                : "Activer l’écoute « Jarvis » en arrière-plan",
+                                : "Activer l’écoute « Ok Jarvis » en arrière-plan",
                         "Mode vocal — parler à JARVIS",
                         "Version " + BuildConfig.VERSION_NAME + " · mises à jour",
                         "Déconnexion"
