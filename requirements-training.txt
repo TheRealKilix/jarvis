@@ -1,0 +1,9 @@
+# Optional dependencies for real local LoRA/QLoRA training.
+# Install a CUDA-compatible torch build first when using the RTX 3060.
+torch>=2.4
+transformers>=4.45
+datasets>=3.0
+peft>=0.13
+accelerate>=0.34
+bitsandbytes>=0.44
+safetensors>=0.4

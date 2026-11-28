@@ -1,0 +1,74 @@
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+PIPFILE.lock
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Testing
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.hypothesis/
+
+# Data
+data/
+*.db
+*.sqlite
+logs/
+
+# Generated agents
+agents/generated/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# IDE auto-generated files
+*.sublime-project
+*.sublime-workspace
+
+# Android build output
+android-app/.gradle/
+android-app/local.properties
+android-app/**/build/
+Jarvis.apk
