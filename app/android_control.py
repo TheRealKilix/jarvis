@@ -18,6 +18,13 @@ _OPEN_APP = re.compile(
     r"(?:l'application\s+|l'app\s+)?(?P<app>[\w][\w .+'’-]{0,59})[.!? ]*$",
     re.IGNORECASE,
 )
+_APP_CHOICE_FOLLOWUP = re.compile(
+    r"^(?:ouvre|lance)(?:-moi)?\s+"
+    r"(?:celle|celui|l['’]application|l['’]app)\s+"
+    r"(?:que tu veux|qui (?:te|vous) (?:convient|semble)|au choix)"
+    r"[.!? ]*$",
+    re.IGNORECASE,
+)
 _DEVICE_BATTERY = re.compile(
     r"^(?:(?:donne|affiche|indique|lis|vérifie|verifie)\b.{0,80}"
     r"\b(?:pourcentage|niveau|état|etat)\b.{0,50}\b(?:batterie|charge)\b"
@@ -40,6 +47,7 @@ _KNOWN_APP_NAMES = {
     "spotify", "whatsapp", "whats app", "youtube", "youtube music", "chrome",
     "google chrome", "chatgpt", "chat gpt", "instagram", "facebook", "tiktok",
     "gmail", "outlook", "amazon", "google maps", "maps", "discord", "telegram", "messages",
+    "google photos", "google photo", "photos",
 }
 _VOLUME = re.compile(
     r"^(?:mets|règle|regle|baisse|diminue|augmente|monte|laisse)(?:-le)?\s+"
@@ -277,7 +285,16 @@ def parse_simple_android_action(
     message: str, history: list[dict[str, Any]] | None = None
 ) -> AndroidAction | None:
     text = " ".join(message.strip().split())
-    text = re.sub(r"^jarvis[, ]+", "", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"^(?:bonjour|bonsoir|salut|coucou)\b\s*"
+        r"(?:[\wÀ-ÿ'’-]+\s+)?"
+        r"(?=(?:s['’]il te plaît\s+)?(?:ouvre|lance|démarre|demarre|va|mets|"
+        r"règle|regle|active|désactive|desactive|coupe|ferme|cherche)\b)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"^(?:jarvis|joris)[, ]+", "", text, flags=re.IGNORECASE)
     text = re.sub(
         r"\s+(?:s['’]il te plaît|s['’]il te plait|svp|stp)[.!? ]*$",
         "",
@@ -285,6 +302,30 @@ def parse_simple_android_action(
         flags=re.IGNORECASE,
     )
     normalized = text.casefold().strip(" .!?")
+
+    previous_assistant = next(
+        (
+            item
+            for item in reversed(history or [])
+            if item.get("role") == "assistant" and isinstance(item.get("content"), str)
+        ),
+        None,
+    )
+    if (
+        _APP_CHOICE_FOLLOWUP.fullmatch(text)
+        and previous_assistant is not None
+        and re.search(
+            r"plusieurs applications|applications? correspondent|nom affiché",
+            previous_assistant["content"],
+            re.IGNORECASE,
+        )
+    ):
+        for item in reversed(history or []):
+            if item.get("role") != "user" or not isinstance(item.get("content"), str):
+                continue
+            previous = parse_simple_android_action(item["content"])
+            if previous is not None and previous.action in {"OPEN_APP", "SMART_LAUNCH"}:
+                return previous
 
     email_match = _PREPARE_EMAIL.fullmatch(text)
     if email_match:
@@ -607,7 +648,19 @@ def parse_simple_android_action(
     if match:
         requested = match.group("app").strip(" .!?")
         verb = match.group("verb").casefold()
-        normalized = re.sub(r"\s+", " ", requested.casefold()).strip()
+        normalized = re.sub(
+            r"^(?:(?:ma|mon|mes|la|le|les)\s+)+", "", requested.casefold()
+        )
+        if ("google" in normalized and any(
+                word in normalized for word in ("photo", "galerie", "gallery", "image")
+        )):
+            requested = "Google Photos"
+            normalized = "google photos"
+        elif any(
+            word in normalized for word in ("photo", "galerie", "gallery", "image")
+        ):
+            requested = "Google Photos"
+            normalized = "google photos"
         if verb in {"lance", "démarre", "demarre"} and normalized not in _KNOWN_APP_NAMES:
             return AndroidAction("SMART_LAUNCH", {"target": requested})
         return AndroidAction("OPEN_APP", {"app_name": requested})

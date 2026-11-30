@@ -261,6 +261,10 @@ final class JarvisApi {
         return request("GET", "/api/admin/users", null).optJSONArray("users");
     }
 
+    JSONObject getAdminServerMetrics() throws IOException, JSONException {
+        return request("GET", "/api/admin/server/metrics", null);
+    }
+
     JSONObject updateUserRole(int userId, String role) throws IOException, JSONException {
         return request(
                 "PATCH",

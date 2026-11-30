@@ -374,7 +374,7 @@ def test_unsupported_close_apps_request_is_not_claimed_or_sent_to_phone(
     assert FakeOllama.calls == []
 
 
-def test_live_weather_query_does_not_invent_current_conditions(monkeypatch, tmp_path):
+def test_weather_request_without_a_city_asks_for_location(monkeypatch, tmp_path):
     client = create_client(monkeypatch, tmp_path)
     register_and_login(client)
     conversation = client.post("/api/conversations", json={}).json()
@@ -385,26 +385,57 @@ def test_live_weather_query_does_not_invent_current_conditions(monkeypatch, tmp_
     )
 
     assert response.status_code == 200
-    assert "ne peux pas consulter les prévisions météo en direct" in response.text
+    assert "Pour quelle ville" in response.text
     assert "[Insérer" not in response.text
     assert FakeOllama.calls == []
 
 
-def test_temperature_forecast_requests_are_blocked_without_live_weather_data(
-    monkeypatch, tmp_path
-):
+def test_weather_request_with_city_uses_verified_live_forecast(monkeypatch, tmp_path):
     client = create_client(monkeypatch, tmp_path)
     register_and_login(client)
     conversation = client.post("/api/conversations", json={}).json()
+    locations = []
+
+    def forecast(location):
+        locations.append(location)
+        return "Demain à Lyon : ciel dégagé, 8 à 17 °C."
+
+    monkeypatch.setattr(chat_api, "tomorrow_forecast", forecast)
 
     response = client.post(
         f"/api/conversations/{conversation['id']}/messages",
-        json={"message": "Quelle température fait-il demain ?", "model": "auto"},
+        json={"message": "Météo de demain à Lyon s'il te plaît", "model": "auto"},
     )
 
     assert response.status_code == 200
-    assert "ne peux pas consulter les prévisions météo en direct" in response.text
+    assert "Demain à Lyon" in response.text
+    assert locations == ["Lyon"]
     assert FakeOllama.calls == []
+
+
+def test_weather_request_can_collect_city_in_followup(monkeypatch, tmp_path):
+    client = create_client(monkeypatch, tmp_path)
+    register_and_login(client)
+    conversation = client.post("/api/conversations", json={}).json()
+    location = []
+    monkeypatch.setattr(
+        chat_api,
+        "tomorrow_forecast",
+        lambda city: location.append(city) or "Demain à Lyon : ciel dégagé.",
+    )
+
+    prompt = client.post(
+        f"/api/conversations/{conversation['id']}/messages",
+        json={"message": "Météo de demain ?", "model": "auto"},
+    )
+    followup = client.post(
+        f"/api/conversations/{conversation['id']}/messages",
+        json={"message": "Lyon", "model": "auto"},
+    )
+
+    assert "Pour quelle ville" in prompt.text
+    assert "Demain à Lyon" in followup.text
+    assert location == ["Lyon"]
 
 
 def test_unavailable_email_and_calendar_data_are_not_fabricated(monkeypatch, tmp_path):

@@ -51,6 +51,7 @@ from app.comfyui import ComfyUIClient, ComfyUIError, ComfyUIManager
 from app.ollama_http import OllamaClient
 from app.model_router import ModelRoute, normalize_model_selection, route_message
 from app.system_stats import SystemStats
+from app.weather import WeatherUnavailableError, extract_location, tomorrow_forecast
 
 logger = logging.getLogger("jarvis.chat")
 UI_VERSION = "2026-11-30.4"
@@ -63,6 +64,7 @@ Utilise un Markdown lisible. Pour le code, utilise des blocs délimités avec le
 N'invente jamais des données en direct (météo, trafic, actualités), des valeurs, des lieux ou des résultats; si tu ne peux pas les vérifier, dis-le clairement sans afficher de texte fictif ou de placeholder.
 Ne prétends jamais avoir envoyé, ouvert, lu, recherché, modifié ou supprimé quelque chose sur un appareil ou dans une application. Seul un résultat réel du routeur Android peut confirmer une action. Tu n'as pas accès au contenu des e-mails, de l'agenda, des fichiers ou de la galerie sauf si l'utilisateur les joint explicitement au chat; n'invente jamais leur contenu.
 Les actions Android passent uniquement par les actions autorisées du routeur; si une demande n'est pas prise en charge ou si l'appareil ne confirme pas l'action, dis clairement qu'elle n'a pas été effectuée.
+Ne réponds pas à une frustration par une liste générique de capacités ou de limitations. Évalue la demande précise, utilise le résultat du routeur lorsqu'une action est prise en charge et explique seulement la limite concrète si elle ne l'est pas.
 Tu ne peux ni exécuter des commandes sur l'ordinateur, ni accéder à ses fichiers ou à Internet, ni contrôler l'ordinateur. N'affirme jamais avoir effectué une action extérieure. Si une demande nécessite ces capacités, explique cette limite et aide l'utilisateur par des instructions qu'il pourra exécuter lui-même."""
 _LIVE_WEATHER_QUERY = re.compile(
     r"(?:\b(?:météo|weather)\b.{0,80}\b(?:aujourd['’]?hui|du jour|"
@@ -812,8 +814,17 @@ def create_app() -> FastAPI:
                     "message": "Aucune action externe n’est en attente. Je n’ai créé ni envoyé quoi que ce soit; donnez une commande précise pour préparer l’action prise en charge."
                 },
             )
+        weather_followup = bool(
+            not images
+            and history
+            and history[-1].get("role") == "assistant"
+            and "Pour quelle ville veux-tu la prévision de demain" in str(
+                history[-1].get("content", "")
+            )
+            and re.fullmatch(r"[\wÀ-ÿ'’ .-]{2,60}", message.strip())
+        )
         live_weather_request = bool(
-            not images and _LIVE_WEATHER_QUERY.search(message)
+            not images and (_LIVE_WEATHER_QUERY.search(message) or weather_followup)
         )
         android_intent_candidate = not images and (
             android_action is not None or looks_like_android_intent(message)
@@ -1199,10 +1210,19 @@ def create_app() -> FastAPI:
                     )
                     return
                 if live_weather_request:
-                    response_text = (
-                        "Je ne peux pas consulter les prévisions météo en direct depuis cette "
-                        "conversation. Je préfère ne pas inventer la température ou les conditions."
-                    )
+                    weather_location = extract_location(message)
+                    if weather_location is None and weather_followup:
+                        weather_location = message.strip(" .,!?:;")
+                    if weather_location is None:
+                        response_text = (
+                            "Pour quelle ville veux-tu la prévision de demain ? "
+                            "JARVIS n’a pas accès à ta position."
+                        )
+                    else:
+                        try:
+                            response_text = tomorrow_forecast(weather_location)
+                        except WeatherUnavailableError as exc:
+                            response_text = str(exc)
                     conversation_store.add_message(
                         user_id, conversation_id, "assistant", response_text
                     )

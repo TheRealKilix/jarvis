@@ -19,14 +19,19 @@ import java.util.ArrayList;
 
 public final class VoiceCaptureService extends Service {
     static final String ACTION_LISTEN_ONCE = "com.jarvis.mobile.action.LISTEN_ONCE";
+    static final String ACTION_CONTINUOUS = "com.jarvis.mobile.action.CONTINUOUS_LISTEN";
+    static final String ACTION_STOP = "com.jarvis.mobile.action.STOP_VOICE";
+    static final String ACTION_SET_SPOKEN_TEXT = "com.jarvis.mobile.action.SET_SPOKEN_TEXT";
     static final String ACTION_VOICE_EVENT = "com.jarvis.mobile.action.VOICE_EVENT";
     static final String EXTRA_EVENT = "event";
     static final String EXTRA_TEXT = "text";
     static final String EXTRA_RESPONSE = "response";
+    static final String EXTRA_SPOKEN_TEXT = "spoken_text";
 
     static final String EVENT_STATE = "state";
     static final String EVENT_PARTIAL = "partial";
     static final String EVENT_TRANSCRIPT = "transcript";
+    static final String EVENT_SPEECH_STARTED = "speech_started";
     static final String EVENT_ERROR = "error";
 
     private static final String CHANNEL_ID = "jarvis_voice_capture";
@@ -41,9 +46,12 @@ public final class VoiceCaptureService extends Service {
     private boolean offlineRetryUsed;
     private boolean stopped;
     private boolean foregroundActive;
+    private boolean continuous;
+    private boolean speechStartEventSent;
     private int recognizerGeneration;
     private int noSpeechRetries;
     private String latestPartial = "";
+    private String expectedSpokenText = "";
 
     private final Runnable startTimeout = () ->
             fail("La dictée Android met trop de temps à démarrer. Vérifiez le service vocal du téléphone.");
@@ -58,10 +66,44 @@ public final class VoiceCaptureService extends Service {
         createNotificationChannel();
     }
 
+    private void notifySpeechStarted() {
+        if (continuous && !speechStartEventSent) {
+            speechStartEventSent = true;
+            sendEvent(EVENT_SPEECH_STARTED, "", "");
+        }
+    }
+
+    private boolean resemblesCurrentSpeech(String transcript) {
+        String expected = normalizeSpeech(expectedSpokenText);
+        String observed = normalizeSpeech(transcript);
+        if (expected.isEmpty() || observed.isEmpty()) return false;
+        int words = observed.split("\\s+").length;
+        return words >= 2 && expected.contains(observed);
+    }
+
+    private String normalizeSpeech(String text) {
+        return java.text.Normalizer.normalize(
+                        text == null ? "" : text, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replaceAll("[^\\p{L}\\p{N}]+", " ")
+                .trim()
+                .toLowerCase(java.util.Locale.ROOT);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_LISTEN_ONCE.equals(action) && !captureStarted) {
+        if (ACTION_STOP.equals(action)) {
+            stopCapture();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_SET_SPOKEN_TEXT.equals(action)) {
+            expectedSpokenText = intent == null ? "" : intent.getStringExtra(EXTRA_SPOKEN_TEXT);
+            return START_NOT_STICKY;
+        }
+        if ((ACTION_LISTEN_ONCE.equals(action) || ACTION_CONTINUOUS.equals(action))
+                && !captureStarted) {
+            continuous = ACTION_CONTINUOUS.equals(action);
             captureStarted = true;
             startCapture();
         }
@@ -75,7 +117,7 @@ public final class VoiceCaptureService extends Service {
         }
         try {
             startForegroundCompat(buildNotification("JARVIS prépare le microphone…"));
-            main.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS);
+            if (!continuous) main.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS);
             startRecognizer(false);
         } catch (RuntimeException exception) {
             fail("Impossible d’activer le microphone : " + exception.getMessage());
@@ -83,6 +125,7 @@ public final class VoiceCaptureService extends Service {
     }
 
     private void startRecognizer(boolean offline) {
+        speechStartEventSent = false;
         if (Build.VERSION.SDK_INT >= 31 && offline
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
@@ -102,6 +145,7 @@ public final class VoiceCaptureService extends Service {
             @Override
             public void onBeginningOfSpeech() {
                 if (!isCurrent(generation)) return;
+                speechStartEventSent = false;
                 updateNotification("JARVIS vous écoute");
                 sendState("Je vous écoute…");
             }
@@ -117,7 +161,7 @@ public final class VoiceCaptureService extends Service {
             @Override
             public void onEndOfSpeech() {
                 if (!isCurrent(generation)) return;
-                removeForegroundNotification();
+                if (!continuous) removeForegroundNotification();
                 sendState("Transcription en cours…");
                 main.removeCallbacks(resultTimeout);
                 main.postDelayed(resultTimeout, RESULT_TIMEOUT_MS);
@@ -157,7 +201,12 @@ public final class VoiceCaptureService extends Service {
                         : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (matches != null && !matches.isEmpty()) {
                     latestPartial = matches.get(0).trim();
-                    if (!latestPartial.isEmpty()) sendEvent(EVENT_PARTIAL, latestPartial, "");
+                    if (!latestPartial.isEmpty()) {
+                        if (continuous && !resemblesCurrentSpeech(latestPartial)) {
+                            notifySpeechStarted();
+                        }
+                        sendEvent(EVENT_PARTIAL, latestPartial, "");
+                    }
                 }
             }
 
@@ -214,6 +263,11 @@ public final class VoiceCaptureService extends Service {
             submitTranscript(latestPartial);
             return;
         }
+        if (continuous) {
+            noSpeechRetries = 0;
+            restartContinuousListening();
+            return;
+        }
         if (noSpeechRetries < 2) {
             noSpeechRetries++;
             latestPartial = "";
@@ -236,8 +290,43 @@ public final class VoiceCaptureService extends Service {
             fail("Aucun texte exploitable n’a été transcrit.");
             return;
         }
+        if (continuous && resemblesCurrentSpeech(cleaned)) {
+            restartContinuousListening();
+            return;
+        }
+        notifySpeechStarted();
         sendEvent(EVENT_TRANSCRIPT, cleaned, "");
-        stopCapture();
+        if (continuous) {
+            latestPartial = "";
+            noSpeechRetries = 0;
+            releaseRecognizer();
+            startForegroundIfNeeded("Dialogue continu · JARVIS vous écoute");
+            main.postDelayed(() -> {
+                if (stopped) return;
+                try {
+                    startRecognizer(offlineRetryUsed);
+                } catch (RuntimeException exception) {
+                    fail("Impossible de reprendre l’écoute : " + exception.getMessage());
+                }
+            }, 350);
+        } else {
+            stopCapture();
+        }
+    }
+
+    private void restartContinuousListening() {
+        if (stopped) return;
+        latestPartial = "";
+        releaseRecognizer();
+        startForegroundIfNeeded("Dialogue continu · dites votre demande");
+        main.postDelayed(() -> {
+            if (stopped) return;
+            try {
+                startRecognizer(offlineRetryUsed);
+            } catch (RuntimeException exception) {
+                fail("Impossible de reprendre l’écoute : " + exception.getMessage());
+            }
+        }, 500);
     }
 
     private boolean isCurrent(int generation) {
@@ -345,6 +434,7 @@ public final class VoiceCaptureService extends Service {
     private void releaseRecognizer() {
         main.removeCallbacks(startTimeout);
         main.removeCallbacks(resultTimeout);
+        recognizerGeneration++;
         if (recognizer != null) {
             recognizer.cancel();
             recognizer.destroy();

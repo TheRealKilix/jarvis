@@ -37,6 +37,10 @@ $notes = @"
 - Ouvre le sélecteur photo Android natif et affiche les aperçus des images jointes avant leur envoi.
 - Ajoute une interface vocale Android plein écran avec transcription partielle et états animés.
 - Ajoute au tableau de bord administrateur les ressources du PC, la latence web et l’historique CPU/RAM/GPU.
+- Ajoute dans l’application Android un tableau de bord admin mobile des métriques serveur et des courbes CPU/RAM/GPU.
+- Permet un dialogue vocal continu lancé à la demande, avec écoute des tours suivants, interruption de la synthèse à la détection de la voix et arrêt explicite.
+- Ajoute des prévisions Open-Meteo pour une ville, avec demande de localisation en suivi si elle manque.
+- Reconnaît les salutations dans les commandes d’ouverture et choisit Google Photos pour les demandes naturelles de galerie; comprend les réponses « ouvre celle que tu veux ».
 "@
 
 gh auth status | Out-Null

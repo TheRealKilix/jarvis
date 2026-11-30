@@ -74,6 +74,26 @@ def test_app_launches_are_not_misrouted_as_web_searches():
     }
 
 
+def test_greeting_gallery_alias_and_app_choice_followup_resolve_naturally():
+    request = "bonsoir Joris ouvre-moi ma galerie photos Google s'il te plaît"
+    action = parse_simple_android_action(request)
+    assert action.action == "OPEN_APP"
+    assert action.parameters == {"app_name": "Google Photos"}
+
+    followup = parse_simple_android_action(
+        "ouvre celle que tu veux",
+        [
+            {"role": "user", "content": request},
+            {
+                "role": "assistant",
+                "content": "Plusieurs applications correspondent à la demande.",
+            },
+        ],
+    )
+    assert followup.action == "OPEN_APP"
+    assert followup.parameters == {"app_name": "Google Photos"}
+
+
 def test_music_query_and_composite_contact_actions_are_structured():
     assert parse_simple_android_action(
         "lance partenaire particulier sur Spotify"
@@ -204,7 +224,7 @@ def test_screenshot_storage_alarm_and_media_commands_are_explicit():
         "app_name": "mon réveil"
     }
     assert parse_simple_android_action("ouvre mes photos").parameters == {
-        "app_name": "mes photos"
+        "app_name": "Google Photos"
     }
     assert parse_simple_android_action("lance la playlist chill sur Spotify").parameters == {
         "query": "chill",

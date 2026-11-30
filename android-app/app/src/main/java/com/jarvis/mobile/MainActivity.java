@@ -17,11 +17,15 @@ import android.content.res.ColorStateList;
 import android.annotation.SuppressLint;
 import android.graphics.Typeface;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -102,6 +106,29 @@ public class MainActivity extends Activity {
         }
 
     };
+    private final Runnable adminMetricsRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!adminScreenOpen || destroyed) return;
+            network.execute(() -> {
+                long startedAt = SystemClock.elapsedRealtime();
+                try {
+                    JSONObject response = api.getAdminServerMetrics();
+                    long roundTripMs = SystemClock.elapsedRealtime() - startedAt;
+                    runOnMain(() -> updateAdminMetrics(response, roundTripMs));
+                } catch (Exception exception) {
+                    runOnMain(() -> {
+                        if (adminScreenOpen && adminServerStatus != null) {
+                            adminServerStatus.setText("Actualisation impossible · "
+                                    + exception.getMessage());
+                            adminServerStatus.setTextColor(ERROR);
+                        }
+                    });
+                }
+            });
+            mainHandler.postDelayed(this, 5_000);
+        }
+    };
 
     private JarvisApi api;
     private FrameLayout root;
@@ -138,6 +165,17 @@ public class MainActivity extends Activity {
     private TextView androidDeviceStatus;
     private boolean androidControlPermissionPending;
     private TextView settingsVersionStatus;
+    private TextView adminServerStatus;
+    private TextView adminServerIdentity;
+    private TextView adminCpuValue;
+    private TextView adminRamValue;
+    private TextView adminGpuValue;
+    private TextView adminVramValue;
+    private TextView adminDiskValue;
+    private TextView adminTemperatureValue;
+    private TextView adminUptimeValue;
+    private TextView adminPingValue;
+    private ServerHistoryGraph adminHistoryGraph;
     private TextView attachmentStatus;
     private LinearLayout attachmentPreviews;
     private ProgressBar attachmentProgress;
@@ -149,8 +187,10 @@ public class MainActivity extends Activity {
     private FrameLayout customModal;
     private TextView customModalError;
     private boolean settingsOpen;
+    private boolean adminScreenOpen;
 
     private final List<String> installedModels = new ArrayList<>();
+    private final ArrayDeque<ServerSample> adminHistory = new ArrayDeque<>();
     private JSONArray conversations = new JSONArray();
     private JSONArray pendingImages = new JSONArray();
     private String currentEmail = "";
@@ -170,6 +210,9 @@ public class MainActivity extends Activity {
     private boolean updateCheckRunning;
     private boolean waitingForInstallPermission;
     private boolean voiceCaptureActive;
+    private boolean voiceConversationActive;
+    private boolean voiceSpeechSpeaking;
+    private String pendingVoiceTranscript = "";
     private boolean imagePicking;
     private int pendingImageBytes;
     private boolean speakNextResponse;
@@ -182,6 +225,7 @@ public class MainActivity extends Activity {
     private boolean responseTtsReady;
     private boolean responseTtsInitialized;
     private final ArrayDeque<String> pendingSpeechSegments = new ArrayDeque<>();
+    private final StringBuilder expectedVoiceSpeech = new StringBuilder();
     private VoiceSpeechChunker voiceSpeechChunker;
     private boolean voiceSpeechStreamComplete;
     private boolean voiceSpeechActive;
@@ -205,23 +249,47 @@ public class MainActivity extends Activity {
                     updateImmersiveVoiceTranscript(text);
                     showVoiceStatus("Reconnu : " + text, true);
                 }
+            } else if (VoiceCaptureService.EVENT_SPEECH_STARTED.equals(type)) {
+                if (voiceConversationActive && voiceSpeechSpeaking) {
+                    voiceSpeechSpeaking = false;
+                    if (responseTts != null) responseTts.stop();
+                    voiceSpeechActive = false;
+                    voiceSpeechChunker = null;
+                    pendingSpeechSegments.clear();
+                    expectedVoiceSpeech.setLength(0);
+                    setExpectedVoiceText("");
+                    showVoiceStatus("Je t’écoute…", true);
+                }
             } else if (VoiceCaptureService.EVENT_TRANSCRIPT.equals(type)) {
-                voiceCaptureActive = false;
                 if (text == null || text.trim().isEmpty()) {
-                    showVoiceStatus("Aucun texte reconnu. Réessaie en parlant plus près du micro.",
-                            false);
-                } else if (sending || composer == null) {
+                    if (!voiceConversationActive) {
+                        voiceCaptureActive = false;
+                        showVoiceStatus("Aucun texte reconnu. Réessaie en parlant plus près du micro.",
+                                false);
+                    }
+                } else if (composer == null) {
                     showVoiceStatus("Texte reconnu, mais un autre message est déjà en cours.",
                             false);
                 } else {
                     updateImmersiveVoiceTranscript(text);
-                    showVoiceStatus("JARVIS réfléchit à votre demande…", true);
-                    speakNextResponse = true;
-                    composer.setText(text);
-                    sendMessage();
+                    if (sending) {
+                        pendingVoiceTranscript = text;
+                        if (responseTts != null && voiceSpeechSpeaking) responseTts.stop();
+                        voiceSpeechSpeaking = false;
+                        voiceSpeechActive = false;
+                        voiceSpeechChunker = null;
+                        pendingSpeechSegments.clear();
+                        expectedVoiceSpeech.setLength(0);
+                        setExpectedVoiceText("");
+                        showVoiceStatus("Demande reçue · je termine l’échange…", true);
+                    } else {
+                        sendVoiceTranscript(text);
+                    }
                 }
             } else if (VoiceCaptureService.EVENT_ERROR.equals(type)) {
                 voiceCaptureActive = false;
+                voiceConversationActive = false;
+                voiceSpeechSpeaking = false;
                 speakNextResponse = false;
                 showVoiceStatus(response == null
                         ? "La reconnaissance vocale a échoué." : response, false);
@@ -1107,8 +1175,10 @@ public class MainActivity extends Activity {
                     responseTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                         @Override
                         public void onStart(String utteranceId) {
-                            runOnMain(() ->
-                                    showVoiceStatus("JARVIS parle pendant qu’il rédige…", true));
+                            runOnMain(() -> {
+                                voiceSpeechSpeaking = true;
+                                showVoiceStatus("JARVIS parle…", true);
+                            });
                         }
 
                         @Override
@@ -1118,8 +1188,15 @@ public class MainActivity extends Activity {
                                         && utteranceId.equals(lastVoiceUtteranceId)) {
                                     lastVoiceUtteranceDone = true;
                                     voiceSpeechActive = false;
-                                    showVoiceStatus("Réponse vocale terminée.", false);
-                                    closeImmersiveVoice();
+                                    voiceSpeechSpeaking = false;
+                                    setExpectedVoiceText("");
+                                    if (voiceConversationActive) {
+                                        showVoiceStatus("Je t’écoute…", true);
+                                        updateImmersiveVoiceTranscript("");
+                                    } else {
+                                        showVoiceStatus("Réponse vocale terminée.", false);
+                                        closeImmersiveVoice();
+                                    }
                                 } else if (utteranceId.equals(lastVoiceUtteranceId)) {
                                     lastVoiceUtteranceDone = true;
                                 }
@@ -1136,6 +1213,7 @@ public class MainActivity extends Activity {
             }
             if (!responseTtsReady) {
                 pendingSpeechSegments.clear();
+                expectedVoiceSpeech.setLength(0);
                 if (voiceSpeechActive) reportVoiceSpeechUnavailable();
                 return;
             }
@@ -1148,8 +1226,10 @@ public class MainActivity extends Activity {
     private void startVoiceSpeechStream() {
         voiceSpeechChunker = new VoiceSpeechChunker();
         pendingSpeechSegments.clear();
+        expectedVoiceSpeech.setLength(0);
         voiceSpeechStreamComplete = false;
         voiceSpeechActive = true;
+        voiceSpeechSpeaking = false;
         voiceSpeechUnavailableReported = false;
         lastVoiceUtteranceDone = false;
         lastVoiceUtteranceId = null;
@@ -1160,6 +1240,14 @@ public class MainActivity extends Activity {
         for (String segment : voiceSpeechChunker.append(chunk)) {
             queueSpeechSegment(segment);
         }
+    }
+
+    private void setExpectedVoiceText(String text) {
+        if (!voiceConversationActive) return;
+        Intent update = new Intent(this, VoiceCaptureService.class)
+                .setAction(VoiceCaptureService.ACTION_SET_SPOKEN_TEXT)
+                .putExtra(VoiceCaptureService.EXTRA_SPOKEN_TEXT, text);
+        startService(update);
     }
 
     private void finishVoiceSpeechStream() {
@@ -1175,18 +1263,36 @@ public class MainActivity extends Activity {
             showVoiceStatus("JARVIS termine sa réponse · préparation de la voix…", true);
         } else if (lastVoiceUtteranceId == null) {
             voiceSpeechActive = false;
-            showVoiceStatus("Réponse reçue.", false);
-            closeImmersiveVoice();
+            setExpectedVoiceText("");
+            if (voiceConversationActive) {
+                showVoiceStatus("Je t’écoute…", true);
+                updateImmersiveVoiceTranscript("");
+            } else {
+                showVoiceStatus("Réponse reçue.", false);
+                closeImmersiveVoice();
+            }
         } else if (lastVoiceUtteranceDone) {
             voiceSpeechActive = false;
-            showVoiceStatus("Réponse vocale terminée.", false);
-            closeImmersiveVoice();
+            voiceSpeechSpeaking = false;
+            setExpectedVoiceText("");
+            if (voiceConversationActive) {
+                showVoiceStatus("Je t’écoute…", true);
+                updateImmersiveVoiceTranscript("");
+            } else {
+                showVoiceStatus("Réponse vocale terminée.", false);
+                closeImmersiveVoice();
+            }
         }
     }
 
     private void queueSpeechSegment(String text) {
         String cleaned = cleanSpeechText(text);
         if (cleaned.isEmpty()) return;
+        if (voiceConversationActive) {
+            if (expectedVoiceSpeech.length() > 0) expectedVoiceSpeech.append(' ');
+            expectedVoiceSpeech.append(cleaned);
+            setExpectedVoiceText(expectedVoiceSpeech.toString());
+        }
         if (!responseTtsInitialized) {
             pendingSpeechSegments.addLast(cleaned);
             return;
@@ -1475,6 +1581,7 @@ public class MainActivity extends Activity {
                     if (voiceResponse && result.isEmpty()) {
                         showVoiceStatus("JARVIS n’a renvoyé aucune réponse.", false);
                     }
+                    dispatchPendingVoiceTranscript();
                 });
             } catch (Exception exception) {
                 String partial = answer.toString();
@@ -1488,6 +1595,7 @@ public class MainActivity extends Activity {
                         showVoiceStatus("Échec de la réponse JARVIS : "
                                 + exception.getMessage(), false);
                     }
+                    dispatchPendingVoiceTranscript();
                     showToast(exception.getMessage());
                 });
             }
@@ -1723,11 +1831,31 @@ public class MainActivity extends Activity {
     }
 
     private void startVoiceCapture() {
-        if (sending) {
-            showVoiceStatus("Attendez la fin de la réponse avant de parler.", false);
+        if (voiceConversationActive) {
+            stopVoiceInteraction();
             return;
         }
         requestVoicePermissions();
+    }
+
+    private void sendVoiceTranscript(String transcript) {
+        if (composer == null || sending) {
+            pendingVoiceTranscript = transcript;
+            return;
+        }
+        voiceCaptureActive = true;
+        updateImmersiveVoiceTranscript(transcript);
+        showVoiceStatus("JARVIS réfléchit à votre demande…", true);
+        speakNextResponse = true;
+        composer.setText(transcript);
+        sendMessage();
+    }
+
+    private void dispatchPendingVoiceTranscript() {
+        if (!voiceConversationActive || sending || pendingVoiceTranscript.isEmpty()) return;
+        String transcript = pendingVoiceTranscript;
+        pendingVoiceTranscript = "";
+        sendVoiceTranscript(transcript);
     }
 
     private void requestVoicePermissions() {
@@ -1761,8 +1889,9 @@ public class MainActivity extends Activity {
             return;
         }
         Intent service = new Intent(this, VoiceCaptureService.class)
-                .setAction(VoiceCaptureService.ACTION_LISTEN_ONCE);
+                .setAction(VoiceCaptureService.ACTION_CONTINUOUS);
         voiceCaptureActive = true;
+        voiceConversationActive = true;
         showVoiceStatus("Activation du microphone…", true);
         showImmersiveVoice();
         try {
@@ -1770,6 +1899,7 @@ public class MainActivity extends Activity {
             else startService(service);
         } catch (RuntimeException exception) {
             voiceCaptureActive = false;
+            voiceConversationActive = false;
             closeImmersiveVoice();
             showVoiceStatus("Impossible de démarrer le service vocal : "
                     + exception.getMessage(), false);
@@ -1815,7 +1945,7 @@ public class MainActivity extends Activity {
         immersiveVoiceTranscript.setPadding(0, dp(10), 0, dp(10));
         content.addView(immersiveVoiceTranscript, fullWidth());
 
-        TextView close = textButton("Arrêter");
+        TextView close = textButton("Terminer le dialogue");
         close.setTextColor(TEXT);
         close.setBackground(roundRect(SURFACE_RAISED, BORDER, 18));
         LinearLayout.LayoutParams closeParams = centered(-1, dp(50));
@@ -1906,10 +2036,14 @@ public class MainActivity extends Activity {
     private void stopVoiceInteraction() {
         stopService(new Intent(this, VoiceCaptureService.class));
         voiceCaptureActive = false;
+        voiceConversationActive = false;
+        voiceSpeechSpeaking = false;
+        pendingVoiceTranscript = "";
         speakNextResponse = false;
         voiceSpeechActive = false;
         voiceSpeechChunker = null;
         pendingSpeechSegments.clear();
+        expectedVoiceSpeech.setLength(0);
         if (responseTts != null) responseTts.stop();
         closeImmersiveVoice();
         showVoiceStatus("Écoute arrêtée.", false);
@@ -2184,6 +2318,8 @@ public class MainActivity extends Activity {
     private void showSettings() {
         settingsOpen = true;
         chatOpen = false;
+        adminScreenOpen = false;
+        mainHandler.removeCallbacks(adminMetricsRefresh);
         mainHandler.removeCallbacks(statsRefresh);
         buildSettingsScreen();
     }
@@ -2195,12 +2331,14 @@ public class MainActivity extends Activity {
         }
         settingsOpen = true;
         chatOpen = false;
+        adminScreenOpen = true;
+        mainHandler.removeCallbacks(adminMetricsRefresh);
         mainHandler.removeCallbacks(statsRefresh);
         root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
         LinearLayout page = vertical();
         page.addView(brandBar("close", view -> showSettings()));
-        TextView loading = label("Chargement des comptes…", 14, MUTED, Typeface.NORMAL);
+        TextView loading = label("Chargement du serveur…", 14, MUTED, Typeface.NORMAL);
         loading.setGravity(Gravity.CENTER);
         page.addView(loading, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
@@ -2208,9 +2346,15 @@ public class MainActivity extends Activity {
         network.execute(() -> {
             try {
                 JSONArray users = api.getAdminUsers();
-                runOnMain(() -> buildAdminScreen(users));
+                JSONObject metrics = api.getAdminServerMetrics();
+                runOnMain(() -> {
+                    if (!adminScreenOpen) return;
+                    buildAdminScreen(users, metrics);
+                    mainHandler.postDelayed(adminMetricsRefresh, 5_000);
+                });
             } catch (Exception exception) {
                 runOnMain(() -> {
+                    adminScreenOpen = false;
                     showSettings();
                     showToast(exception.getMessage());
                 });
@@ -2218,10 +2362,21 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void buildAdminScreen(JSONArray users) {
+    private void buildAdminScreen(JSONArray users, JSONObject metrics) {
         root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
         LinearLayout page = vertical();
+        adminServerStatus = null;
+        adminServerIdentity = null;
+        adminCpuValue = null;
+        adminRamValue = null;
+        adminGpuValue = null;
+        adminVramValue = null;
+        adminDiskValue = null;
+        adminTemperatureValue = null;
+        adminUptimeValue = null;
+        adminPingValue = null;
+        adminHistoryGraph = null;
         page.addView(brandBar("close", view -> showSettings()));
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = vertical();
@@ -2229,6 +2384,7 @@ public class MainActivity extends Activity {
 
         TextView title = label("Administration", 27, TEXT, Typeface.BOLD);
         content.addView(title);
+        addServerDashboard(content, metrics);
         TextView subtitle = label(
                 users.length() + " compte" + (users.length() == 1 ? "" : "s") + " JARVIS",
                 13, MUTED, Typeface.NORMAL);
@@ -2293,12 +2449,170 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    private void addServerDashboard(LinearLayout content, JSONObject response) {
+        addSettingsHeading(content, "SERVEUR JARVIS · ACTUALISATION EN DIRECT");
+        LinearLayout dashboard = settingsCard();
+        LinearLayout.LayoutParams cardParams = fullWidth();
+        cardParams.topMargin = dp(8);
+        content.addView(dashboard, cardParams);
+
+        adminServerIdentity = label("Connexion au serveur…", 13, MUTED, Typeface.NORMAL);
+        dashboard.addView(adminServerIdentity);
+        LinearLayout firstRow = new LinearLayout(this);
+        firstRow.setOrientation(LinearLayout.HORIZONTAL);
+        firstRow.setPadding(0, dp(18), 0, 0);
+        dashboard.addView(firstRow, fullWidth());
+        adminCpuValue = addServerMetricCell(firstRow, "CPU", "--");
+        adminRamValue = addServerMetricCell(firstRow, "MÉMOIRE", "--");
+
+        LinearLayout secondRow = new LinearLayout(this);
+        secondRow.setOrientation(LinearLayout.HORIZONTAL);
+        secondRow.setPadding(0, dp(14), 0, 0);
+        dashboard.addView(secondRow, fullWidth());
+        adminGpuValue = addServerMetricCell(secondRow, "GPU", "--");
+        adminVramValue = addServerMetricCell(secondRow, "VRAM", "--");
+
+        LinearLayout thirdRow = new LinearLayout(this);
+        thirdRow.setOrientation(LinearLayout.HORIZONTAL);
+        thirdRow.setPadding(0, dp(14), 0, 0);
+        dashboard.addView(thirdRow, fullWidth());
+        adminDiskValue = addServerMetricCell(thirdRow, "DISQUE", "--");
+        adminTemperatureValue = addServerMetricCell(thirdRow, "TEMPÉRATURE GPU", "--");
+
+        LinearLayout fourthRow = new LinearLayout(this);
+        fourthRow.setOrientation(LinearLayout.HORIZONTAL);
+        fourthRow.setPadding(0, dp(14), 0, 0);
+        dashboard.addView(fourthRow, fullWidth());
+        adminUptimeValue = addServerMetricCell(fourthRow, "DISPONIBILITÉ", "--");
+        adminPingValue = addServerMetricCell(fourthRow, "LATENCE HTTP", "--");
+
+        TextView chartTitle = label("Charge du serveur · dernières mesures", 13, TEXT,
+                Typeface.BOLD);
+        LinearLayout.LayoutParams chartTitleParams = fullWidth();
+        chartTitleParams.topMargin = dp(22);
+        dashboard.addView(chartTitle, chartTitleParams);
+        adminHistoryGraph = new ServerHistoryGraph(this, adminHistory);
+        LinearLayout.LayoutParams graphParams = fullWidth();
+        graphParams.height = dp(150);
+        dashboard.addView(adminHistoryGraph, graphParams);
+        LinearLayout legend = horizontal();
+        legend.setGravity(Gravity.CENTER_VERTICAL);
+        addServerLegendItem(legend, "CPU", 0xff70d6ff);
+        addServerLegendItem(legend, "RAM", 0xffb796ff);
+        addServerLegendItem(legend, "GPU", 0xffffb86b);
+        dashboard.addView(legend, fullWidth());
+        adminServerStatus = label("Connexion sécurisée · métriques protégées par le rôle admin",
+                11, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams statusParams = fullWidth();
+        statusParams.topMargin = dp(12);
+        dashboard.addView(adminServerStatus, statusParams);
+        updateAdminMetrics(response, 0);
+    }
+
+    private void addServerLegendItem(LinearLayout row, String name, int color) {
+        View dot = new View(this);
+        GradientDrawable marker = new GradientDrawable();
+        marker.setShape(GradientDrawable.OVAL);
+        marker.setColor(color);
+        dot.setBackground(marker);
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotParams.rightMargin = dp(5);
+        row.addView(dot, dotParams);
+        TextView label = label(name, 10, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-2, -2);
+        labelParams.rightMargin = dp(16);
+        row.addView(label, labelParams);
+    }
+
+    private TextView addServerMetricCell(LinearLayout row, String title, String initialValue) {
+        LinearLayout cell = vertical();
+        TextView caption = label(title, 9, MUTED, Typeface.BOLD);
+        caption.setLetterSpacing(0.06f);
+        cell.addView(caption, fullWidth());
+        TextView value = label(initialValue, 18, TEXT, Typeface.BOLD);
+        LinearLayout.LayoutParams valueParams = fullWidth();
+        valueParams.topMargin = dp(4);
+        cell.addView(value, valueParams);
+        LinearLayout.LayoutParams cellParams = new LinearLayout.LayoutParams(0, -2, 1);
+        row.addView(cell, cellParams);
+        return value;
+    }
+
+    private void updateAdminMetrics(JSONObject response, long roundTripMs) {
+        if (response == null || !adminScreenOpen) return;
+        JSONObject metrics = response.optJSONObject("metrics");
+        if (metrics == null) return;
+        String hostname = metrics.optString("hostname", "JARVIS");
+        String os = metrics.optString("operating_system", "Système inconnu");
+        if (adminServerIdentity != null) {
+            adminServerIdentity.setText(hostname + " · " + os + " · "
+                    + metrics.optInt("cpu_logical_cores") + " cœurs logiques");
+        }
+        setAdminMetric(adminCpuValue, metricPercent(metrics, "cpu_percent"));
+        setAdminMetric(adminRamValue, metricPercent(metrics, "ram_percent"),
+                metricSize(metrics, "ram_used_gb") + " / " + metricSize(metrics, "ram_total_gb"));
+        String gpuName = metrics.optString("gpu_name", "");
+        setAdminMetric(adminGpuValue, gpuName.isEmpty() || "null".equals(gpuName)
+                ? "Non détecté" : gpuName);
+        setAdminMetric(adminVramValue,
+                metricSize(metrics, "vram_used_gb") + " / " + metricSize(metrics, "vram_total_gb"));
+        setAdminMetric(adminDiskValue, metricPercent(metrics, "disk_percent"),
+                metricSize(metrics, "disk_used_gb") + " / " + metricSize(metrics, "disk_total_gb"));
+        setAdminMetric(adminTemperatureValue, metrics.isNull("gpu_temperature_c")
+                ? "—" : String.format(Locale.getDefault(), "%.0f °C",
+                        metrics.optDouble("gpu_temperature_c")));
+        setAdminMetric(adminUptimeValue, formatUptime(metrics.optLong("uptime_seconds")));
+        setAdminMetric(adminPingValue, roundTripMs <= 0 ? "—" : roundTripMs + " ms");
+        double gpuLoad = metrics.isNull("gpu_percent") ? -1 : metrics.optDouble("gpu_percent", -1);
+        adminHistory.addLast(new ServerSample(
+                metrics.optDouble("cpu_percent", 0),
+                metrics.optDouble("ram_percent", 0),
+                gpuLoad));
+        while (adminHistory.size() > 60) adminHistory.removeFirst();
+        if (adminHistoryGraph != null) adminHistoryGraph.invalidate();
+        if (adminServerStatus != null) {
+            String sampledAt = new java.text.SimpleDateFormat(
+                    "HH:mm", Locale.getDefault()).format(new java.util.Date());
+            adminServerStatus.setText("En direct · mesuré à "
+                    + sampledAt);
+            adminServerStatus.setTextColor(0xff70dc9c);
+        }
+    }
+
+    private void setAdminMetric(TextView view, String value) {
+        setAdminMetric(view, value, null);
+    }
+
+    private void setAdminMetric(TextView view, String value, String detail) {
+        if (view == null) return;
+        view.setText(value + (detail == null || detail.isEmpty() ? "" : "\n" + detail));
+    }
+
+    private String metricPercent(JSONObject metrics, String key) {
+        return metrics.isNull(key) ? "—" : String.format(
+                Locale.getDefault(), "%.0f%%", metrics.optDouble(key));
+    }
+
+    private String metricSize(JSONObject metrics, String key) {
+        return metrics.isNull(key) ? "—" : String.format(
+                Locale.getDefault(), "%.1f GB", metrics.optDouble(key));
+    }
+
+    private String formatUptime(long seconds) {
+        long days = seconds / 86_400;
+        long hours = (seconds % 86_400) / 3_600;
+        long minutes = (seconds % 3_600) / 60;
+        return days > 0 ? days + " j " + hours + " h"
+                : hours > 0 ? hours + " h " + minutes + " min" : minutes + " min";
+    }
+
     private void changeAdminRole(int userId, String role) {
         network.execute(() -> {
             try {
                 api.updateUserRole(userId, role);
                 JSONArray users = api.getAdminUsers();
-                runOnMain(() -> buildAdminScreen(users));
+                JSONObject metrics = api.getAdminServerMetrics();
+                runOnMain(() -> buildAdminScreen(users, metrics));
             } catch (Exception exception) {
                 runOnMain(() -> showToast(exception.getMessage()));
             }
@@ -2310,7 +2624,8 @@ public class MainActivity extends Activity {
             try {
                 api.deleteUserAccount(userId);
                 JSONArray users = api.getAdminUsers();
-                runOnMain(() -> buildAdminScreen(users));
+                JSONObject metrics = api.getAdminServerMetrics();
+                runOnMain(() -> buildAdminScreen(users, metrics));
             } catch (Exception exception) {
                 runOnMain(() -> showToast(exception.getMessage()));
             }
@@ -2337,6 +2652,21 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams subtitleParams = fullWidth();
         subtitleParams.topMargin = dp(6);
         content.addView(subtitle, subtitleParams);
+
+        if ("admin".equals(currentRole)) {
+            addSettingsHeading(content, "ADMINISTRATION");
+            LinearLayout adminCard = settingsCard();
+            adminCard.addView(label("État du serveur JARVIS", 15, TEXT, Typeface.BOLD));
+            TextView adminDescription = label(
+                    "CPU, mémoire, GPU, stockage, latence et historique en direct.",
+                    12, MUTED, Typeface.NORMAL);
+            LinearLayout.LayoutParams adminDescriptionParams = fullWidth();
+            adminDescriptionParams.topMargin = dp(5);
+            adminCard.addView(adminDescription, adminDescriptionParams);
+            addSettingsAction(adminCard, "Ouvrir le tableau de bord",
+                    view -> showAdminScreen(), false);
+            content.addView(adminCard, fullWidth());
+        }
 
         addSettingsHeading(content, "APPLICATIONS DU TÉLÉPHONE");
         LinearLayout apps = settingsCard();
@@ -2425,15 +2755,16 @@ public class MainActivity extends Activity {
 
         addSettingsHeading(content, "VOIX");
         LinearLayout voice = settingsCard();
-        voice.addView(label("Dictée vocale", 15, TEXT, Typeface.BOLD));
-        settingsVoiceStatus = label("Mode vocal à la demande · aucune écoute en arrière-plan",
+        voice.addView(label("Dialogue vocal continu", 15, TEXT, Typeface.BOLD));
+        settingsVoiceStatus = label("Démarrage à la demande · micro visible en continu",
                 12, MUTED, Typeface.NORMAL);
         LinearLayout.LayoutParams voiceStatusParams = fullWidth();
         voiceStatusParams.topMargin = dp(5);
         voice.addView(settingsVoiceStatus, voiceStatusParams);
         TextView voiceNote = label(
-                "Touchez le micro pour dicter un message. La transcription et la réponse vocale "
-                        + "utilisent les services disponibles sur ce téléphone.",
+                "Touchez une fois le micro pour démarrer, parlez sans le retoucher, puis "
+                        + "interrompez JARVIS en parlant. Le bouton « Terminer le dialogue » "
+                        + "arrête le microphone.",
                 11, MUTED, Typeface.NORMAL);
         voiceNote.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams voiceNoteParams = fullWidth();
@@ -3052,6 +3383,8 @@ public class MainActivity extends Activity {
 
     private void returnToChat(View view) {
         settingsOpen = false;
+        adminScreenOpen = false;
+        mainHandler.removeCallbacks(adminMetricsRefresh);
         settingsVoiceStatus = null;
         settingsPermissionStatus = null;
         settingsVersionStatus = null;
@@ -3299,6 +3632,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacksAndMessages(null);
+        stopService(new Intent(this, VoiceCaptureService.class));
         network.shutdownNow();
         if (receiverRegistered) {
             unregisterReceiver(voiceReceiver);
@@ -3321,6 +3655,100 @@ public class MainActivity extends Activity {
             this.card = card;
             this.value = value;
             this.detail = detail;
+        }
+    }
+
+    private static final class ServerSample {
+        final float cpu;
+        final float ram;
+        final float gpu;
+
+        ServerSample(double cpu, double ram, double gpu) {
+            this.cpu = (float) Math.max(0, Math.min(100, cpu));
+            this.ram = (float) Math.max(0, Math.min(100, ram));
+            this.gpu = gpu < 0 ? -1 : (float) Math.max(0, Math.min(100, gpu));
+        }
+    }
+
+    private final class ServerHistoryGraph extends View {
+        private static final int CPU_COLOR = 0xff70d6ff;
+        private static final int RAM_COLOR = 0xffb796ff;
+        private static final int GPU_COLOR = 0xffffb86b;
+        private final ArrayDeque<ServerSample> samples;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ServerHistoryGraph(Context context, ArrayDeque<ServerSample> samples) {
+            super(context);
+            this.samples = samples;
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float left = dp(30);
+            float right = getWidth() - dp(8);
+            float top = dp(10);
+            float bottom = getHeight() - dp(18);
+            if (right <= left || bottom <= top) return;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1));
+            paint.setColor(0xff29313d);
+            for (int line = 0; line <= 4; line++) {
+                float y = top + (bottom - top) * line / 4f;
+                canvas.drawLine(left, y, right, y, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(dp(9));
+            paint.setColor(0xff788494);
+            for (int line = 0; line <= 4; line++) {
+                float value = 100 - line * 25;
+                float y = top + (bottom - top) * line / 4f + dp(3);
+                canvas.drawText(String.format(Locale.getDefault(), "%.0f", value),
+                        0, y, paint);
+            }
+            if (samples.size() < 2) {
+                paint.setColor(0xff9aa6b5);
+                paint.setTextSize(dp(11));
+                canvas.drawText("Collecte des mesures…", left + dp(6),
+                        top + (bottom - top) / 2f, paint);
+                return;
+            }
+            drawSeries(canvas, left, right, top, bottom, CPU_COLOR, 0);
+            drawSeries(canvas, left, right, top, bottom, RAM_COLOR, 1);
+            drawSeries(canvas, left, right, top, bottom, GPU_COLOR, 2);
+        }
+
+        private void drawSeries(
+                Canvas canvas, float left, float right, float top, float bottom,
+                int color, int series) {
+            Path path = new Path();
+            int index = 0;
+            int count = samples.size();
+            boolean started = false;
+            for (ServerSample sample : samples) {
+                float value = series == 0 ? sample.cpu : series == 1 ? sample.ram : sample.gpu;
+                if (series == 2 && value < 0) {
+                    index++;
+                    continue;
+                }
+                float x = left + (right - left) * index / Math.max(1, count - 1);
+                float y = bottom - (bottom - top) * value / 100f;
+                if (!started) {
+                    path.moveTo(x, y);
+                    started = true;
+                } else {
+                    path.lineTo(x, y);
+                }
+                index++;
+            }
+            if (!started) return;
+            paint.setColor(color);
+            paint.setStrokeWidth(dp(2));
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            canvas.drawPath(path, paint);
         }
     }
 

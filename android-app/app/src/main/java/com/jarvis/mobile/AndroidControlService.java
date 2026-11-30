@@ -335,6 +335,9 @@ public final class AndroidControlService extends Service {
             if (appLabel == null) continue;
             String candidate = compact(appLabel.toString());
             Set<String> candidateAliases = appAliases(appLabel.toString());
+            if ("com.google.android.apps.photos".equals(app.activityInfo.packageName)) {
+                candidateAliases.add("googlephotos");
+            }
             int score;
             if (needle.equals(candidate)) {
                 score = 0;
@@ -390,6 +393,9 @@ public final class AndroidControlService extends Service {
     private Set<String> appAliases(String value) {
         String normalized = normalize(value);
         Set<String> aliases = new HashSet<>();
+        boolean googlePhotos = normalized.contains("google")
+                && (normalized.contains("photo") || normalized.contains("galerie")
+                || normalized.contains("gallery") || normalized.contains("image"));
         if (normalized.contains("mail") || normalized.contains("email")
                 || normalized.contains("courriel") || normalized.contains("messagerie")
                 || normalized.contains("boite") || normalized.contains("gmail")
@@ -401,7 +407,9 @@ public final class AndroidControlService extends Service {
                 || normalized.contains("alarm")) {
             aliases.addAll(Set.of("reveil", "alarme", "horloge", "clock", "alarm"));
         }
-        if (normalized.contains("photo") || normalized.contains("galerie")
+        if (googlePhotos) {
+            aliases.add("googlephotos");
+        } else if (normalized.contains("photo") || normalized.contains("galerie")
                 || normalized.contains("gallery") || normalized.contains("images")) {
             aliases.addAll(Set.of("photo", "photos", "galerie", "gallery", "images"));
         }
