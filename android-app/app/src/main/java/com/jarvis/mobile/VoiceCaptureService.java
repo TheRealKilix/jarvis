@@ -70,15 +70,20 @@ public final class VoiceCaptureService extends Service {
         if (continuous && !speechStartEventSent) {
             speechStartEventSent = true;
             sendEvent(EVENT_SPEECH_STARTED, "", "");
+            sendState("Je t’écoute…");
         }
     }
 
     private boolean resemblesCurrentSpeech(String transcript) {
+        return resemblesCurrentSpeech(transcript, 1);
+    }
+
+    private boolean resemblesCurrentSpeech(String transcript, int minimumWords) {
         String expected = normalizeSpeech(expectedSpokenText);
         String observed = normalizeSpeech(transcript);
         if (expected.isEmpty() || observed.isEmpty()) return false;
         int words = observed.split("\\s+").length;
-        return words >= 2 && expected.contains(observed);
+        return words >= minimumWords && expected.contains(observed);
     }
 
     private String normalizeSpeech(String text) {
@@ -147,7 +152,6 @@ public final class VoiceCaptureService extends Service {
                 if (!isCurrent(generation)) return;
                 speechStartEventSent = false;
                 updateNotification("JARVIS vous écoute");
-                sendState("Je vous écoute…");
             }
 
             @Override
@@ -202,7 +206,7 @@ public final class VoiceCaptureService extends Service {
                 if (matches != null && !matches.isEmpty()) {
                     latestPartial = matches.get(0).trim();
                     if (!latestPartial.isEmpty()) {
-                        if (continuous && !resemblesCurrentSpeech(latestPartial)) {
+                        if (continuous && !resemblesCurrentSpeech(latestPartial, 2)) {
                             notifySpeechStarted();
                         }
                         sendEvent(EVENT_PARTIAL, latestPartial, "");

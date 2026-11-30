@@ -82,6 +82,8 @@ public class MainActivity extends Activity {
     private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable clearExpectedVoiceText =
+            () -> sendExpectedVoiceTextNow("");
     private final ExecutorService network = Executors.newCachedThreadPool();
     private final Runnable statsRefresh = new Runnable() {
         @Override
@@ -241,11 +243,13 @@ public class MainActivity extends Activity {
             String text = intent.getStringExtra(VoiceCaptureService.EXTRA_TEXT);
             String response = intent.getStringExtra(VoiceCaptureService.EXTRA_RESPONSE);
             if (VoiceCaptureService.EVENT_STATE.equals(type)) {
-                if (text != null && !text.isEmpty()) {
+                if (text != null && !text.isEmpty()
+                        && !sending && !voiceSpeechActive && !voiceSpeechSpeaking) {
                     showVoiceStatus(text, !text.toLowerCase(Locale.ROOT).contains("erreur"));
                 }
             } else if (VoiceCaptureService.EVENT_PARTIAL.equals(type)) {
-                if (text != null && !text.isEmpty()) {
+                if (text != null && !text.isEmpty()
+                        && !sending && !voiceSpeechActive && !voiceSpeechSpeaking) {
                     updateImmersiveVoiceTranscript(text);
                     showVoiceStatus("Reconnu : " + text, true);
                 }
@@ -257,7 +261,6 @@ public class MainActivity extends Activity {
                     voiceSpeechChunker = null;
                     pendingSpeechSegments.clear();
                     expectedVoiceSpeech.setLength(0);
-                    setExpectedVoiceText("");
                     showVoiceStatus("Je t’écoute…", true);
                 }
             } else if (VoiceCaptureService.EVENT_TRANSCRIPT.equals(type)) {
@@ -280,7 +283,7 @@ public class MainActivity extends Activity {
                         voiceSpeechChunker = null;
                         pendingSpeechSegments.clear();
                         expectedVoiceSpeech.setLength(0);
-                        setExpectedVoiceText("");
+                        clearExpectedVoiceTextNow();
                         showVoiceStatus("Demande reçue · je termine l’échange…", true);
                     } else {
                         sendVoiceTranscript(text);
@@ -1244,6 +1247,21 @@ public class MainActivity extends Activity {
 
     private void setExpectedVoiceText(String text) {
         if (!voiceConversationActive) return;
+        mainHandler.removeCallbacks(clearExpectedVoiceText);
+        if (text == null || text.isEmpty()) {
+            mainHandler.postDelayed(clearExpectedVoiceText, 1_500);
+            return;
+        }
+        sendExpectedVoiceTextNow(text);
+    }
+
+    private void clearExpectedVoiceTextNow() {
+        mainHandler.removeCallbacks(clearExpectedVoiceText);
+        sendExpectedVoiceTextNow("");
+    }
+
+    private void sendExpectedVoiceTextNow(String text) {
+        if (!voiceConversationActive) return;
         Intent update = new Intent(this, VoiceCaptureService.class)
                 .setAction(VoiceCaptureService.ACTION_SET_SPOKEN_TEXT)
                 .putExtra(VoiceCaptureService.EXTRA_SPOKEN_TEXT, text);
@@ -2039,6 +2057,7 @@ public class MainActivity extends Activity {
         voiceConversationActive = false;
         voiceSpeechSpeaking = false;
         pendingVoiceTranscript = "";
+        mainHandler.removeCallbacks(clearExpectedVoiceText);
         speakNextResponse = false;
         voiceSpeechActive = false;
         voiceSpeechChunker = null;

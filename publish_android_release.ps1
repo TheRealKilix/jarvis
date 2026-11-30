@@ -41,6 +41,7 @@ $notes = @"
 - Permet un dialogue vocal continu lancé à la demande, avec écoute des tours suivants, interruption de la synthèse à la détection de la voix et arrêt explicite.
 - Ajoute des prévisions Open-Meteo pour une ville, avec demande de localisation en suivi si elle manque.
 - Reconnaît les salutations dans les commandes d’ouverture et choisit Google Photos pour les demandes naturelles de galerie; comprend les réponses « ouvre celle que tu veux ».
+- Évite que la reconnaissance des mots courts de la voix synthétique n’interrompe JARVIS ou ne relance une réponse en boucle; masque les états d’écoute pendant la réflexion et la parole.
 "@
 
 gh auth status | Out-Null

@@ -70,7 +70,7 @@ L'APK installable est `Jarvis.apk`. Pour reconstruire l'APK, lancez `.\android-a
 
 Au premier lancement, l'app utilise l'URL Tailscale stable préconfigurée. Elle vérifie les GitHub Releases au démarrage et affiche une mise à jour disponible. Android vérifie encore la signature, demande l'autorisation d'installation si nécessaire, puis remplace l'app installée sans effacer ses données; aucune application Android standard ne peut installer une mise à jour silencieusement.
 
-Le bouton microphone démarre un dialogue vocal continu avec interface plein écran. JARVIS reste à l'écoute pendant la session, répond à voix haute et tente de détecter une prise de parole pour interrompre sa réponse; **Terminer le dialogue** ferme l'écoute et la notification Android. L'accès au microphone est visible et reste soumis aux autorisations et au service de reconnaissance du téléphone; le wake word en arrière-plan n'est pas activé.
+Le bouton microphone démarre un dialogue vocal continu avec interface plein écran. JARVIS reste à l'écoute pendant la session, répond à voix haute et tente de détecter une prise de parole pour interrompre sa réponse; le filtrage de la transcription et un délai d'écho réduisent les interruptions causées par sa propre voix. **Terminer le dialogue** ferme l'écoute et la notification Android. L'accès au microphone est visible et reste soumis aux autorisations et au service de reconnaissance du téléphone; le wake word en arrière-plan n'est pas activé.
 
 Le compte administrateur dispose dans **Paramètres → Administration** d'un tableau de bord mobile actualisé toutes les cinq secondes : CPU, mémoire, GPU/VRAM, température, disque, durée de fonctionnement, latence HTTP et courbes d'historique.
 
