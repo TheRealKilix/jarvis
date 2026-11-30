@@ -1,6 +1,6 @@
 # JARVIS
 
-Chat web privé, local, connecté à Ollama. JARVIS n'a aucun outil, agent ou accès au terminal : il envoie et reçoit uniquement des messages de chat. La liste de modèles est récupérée directement depuis les modèles actuellement installés dans Ollama.
+Chat web privé, local, connecté à Ollama. Les commandes de contrôle Android sont une exception strictement limitée à une liste d'actions natives autorisées; JARVIS n'a aucun accès au terminal ni aux fichiers. La liste de modèles est récupérée directement depuis les modèles actuellement installés dans Ollama.
 
 ## Configuration initiale
 
@@ -14,9 +14,41 @@ Chat web privé, local, connecté à Ollama. JARVIS n'a aucun outil, agent ou ac
    .\venv\Scripts\python.exe -m app.main
    ```
 
-4. Pour la première configuration uniquement, ouvrez <http://127.0.0.1:8000> et créez le compte JARVIS. Cette première inscription devient le compte personnel; les suivantes sont désactivées par défaut.
+4. Ouvrez <http://127.0.0.1:8000> et créez votre compte JARVIS. Le premier compte devient administrateur. Les inscriptions suivantes sont désactivées par défaut; activez-les explicitement avec `JARVIS_ALLOW_REGISTRATION=true` si vous souhaitez autoriser d'autres comptes sur une instance accessible publiquement.
 
-Configuration facultative dans `.env` : `OLLAMA_URL`, `OLLAMA_MODEL`, `JARVIS_PORT`, `JARVIS_TEMPERATURE` et `JARVIS_ALLOW_REGISTRATION=true`.
+Configuration facultative dans `.env` : `OLLAMA_URL`, `JARVIS_PORT`, `JARVIS_TEMPERATURE` et `JARVIS_ALLOW_REGISTRATION`. Le routage automatique utilise par défaut `JARVIS_TEXT_MODEL=qwen3:8b`, `JARVIS_CODE_MODEL=qwen2.5-coder:7b` et `JARVIS_VISION_MODEL=qwen2.5vl:3b`; ces modèles doivent déjà être présents dans Ollama. Le sélecteur du chat permet de choisir **Automatique** ou de forcer n’importe quel modèle installé. Les comptes administrateurs peuvent modifier les spécialistes dans **Paramètres IA**.
+
+## Contrôle du téléphone Android
+
+Dans l'application, ouvrez **Paramètres → Contrôle Android → Activer le contrôle Android**. Gardez la notification persistante active; elle permet d'arrêter le service à tout moment. Le téléphone doit être connecté à votre compte JARVIS. Les commandes circulent sur HTTPS avec la session de ce compte et ne sont envoyées qu'à son appareil enregistré.
+
+Le chat prend en charge l'ouverture d'applications par rapprochement avec les applications installées (y compris les alias e-mail, réveil et galerie), les recherches Spotify/YouTube Music, les recherches de livres dans Amazon, le volume, les commandes média, les captures d'écran, l'espace de stockage, les réveils et l'ouverture d'une conversation WhatsApp. Les commandes lecture/pause/piste suivante sont ciblées sur le lecteur nommé et JARVIS attend la confirmation de l'état média avant d'annoncer un succès. Android exige d'activer **Accès aux notifications** pour JARVIS; cette permission sert uniquement au contrôle des sessions média et n'est pas utilisée pour lire ni transmettre le contenu des notifications. Une recherche de titre ou de playlist Spotify ouvre les résultats, mais JARVIS ne peut pas sélectionner ni démarrer automatiquement un résultat sans une intégration Spotify autorisée.
+
+L'accès aux contacts est facultatif et demandé pour trouver un numéro. Appeler ouvre le composeur et nécessite votre confirmation. Les SMS/WhatsApp et les e-mails sont préparés dans l'application correspondante, mais jamais envoyés par JARVIS : vérifiez puis touchez vous-même **Envoyer**. JARVIS peut rédiger un brouillon SMS, mais ne lit pas les e-mails ni l'agenda et ne peut pas inspecter les photos de la galerie. Pour ces données, il demande de joindre l'image au chat ou d'utiliser l'application concernée, au lieu d'inventer un résultat. Le réveil doit être confirmé dans l'application Horloge. Les captures d'écran demandent l'activation du service Accessibilité; JARVIS peut demander la capture système mais ne peut pas la récupérer pour l'analyser.
+
+Android impose également de modifier Wi-Fi/Bluetooth dans ses réglages et interdit à une application standard de forcer la fermeture des autres applications; JARVIS ouvre les réglages ou explique la limite, sans prétendre avoir effectué ces opérations.
+
+Pour le verrouillage, le menu d'alimentation ou les captures, ouvrez **Paramètres → Contrôle Android → Configurer le verrouillage de l’écran**, puis activez manuellement le service JARVIS dans les réglages Android d'accessibilité. Ce service n'inspecte pas l'écran et n'effectue aucun clic; il demande uniquement les actions système correspondantes quand vous les commandez.
+
+Android peut bloquer le lancement d'une application depuis l'arrière-plan : dans ce cas, JARVIS affiche une notification à toucher pour ouvrir l'application. Les commandes média et volume peuvent s'exécuter sans ouvrir l'interface. HyperOS/MIUI peut arrêter les services en arrière-plan; autorisez les notifications et le démarrage en arrière-plan, et retirez JARVIS de l'optimisation batterie si nécessaire. L'activation est révocable dans l'application ou depuis la notification persistante.
+
+## Génération d’images et GPU
+
+La génération d’images utilise ComfyUI en service local et le workflow API Stable Diffusion 1.5. Installez ComfyUI et un checkpoint SD 1.5 une fois, puis configurez `.env` :
+
+```dotenv
+COMFYUI_URL=http://127.0.0.1:8188
+COMFYUI_DIRECTORY=C:\chemin\vers\ComfyUI
+COMFYUI_PYTHON=C:\chemin\vers\ComfyUI\venv\Scripts\python.exe
+JARVIS_IMAGE_CHECKPOINT=nom-du-checkpoint.safetensors
+JARVIS_IMAGE_WIDTH=512
+JARVIS_IMAGE_HEIGHT=512
+JARVIS_IMAGE_STEPS=20
+```
+
+`COMFYUI_PYTHON` est facultatif si ComfyUI contient son propre environnement Python détectable. Au démarrage, JARVIS lance ComfyUI sans ouvrir son interface navigateur et l’arrête avec le serveur JARVIS. Un workflow API JSON personnalisé peut être sélectionné dans **Paramètres IA**; il peut utiliser `{{prompt}}`, `{{negative_prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}` et `{{steps}}`.
+
+JARVIS décharge les modèles Ollama avant une génération puis refuse explicitement le calcul si ComfyUI n’annonce pas CUDA/NVIDIA, si moins de 3,5 Gio de VRAM ou 1 Gio de RAM sont disponibles, ou si le workflow/checkpoint manque. Les modèles texte, code, vision et diffusion ne sont donc pas chargés ensemble volontairement. Les statistiques affichent les ressources disponibles et les temps réels des images réussies. Les réglages 512 × 512 et 20 étapes sont le point de départ recommandé pour 6 Gio de VRAM; les dimensions et le nombre d’étapes restent ajustables par l’administrateur.
 
 ## Accès à distance gratuit
 
@@ -38,6 +70,6 @@ L'APK installable est `Jarvis.apk`. Pour reconstruire l'APK, lancez `.\android-a
 
 Au premier lancement, l'app utilise l'URL Tailscale stable préconfigurée. Elle vérifie les GitHub Releases au démarrage et affiche une mise à jour disponible. Android vérifie encore la signature, demande l'autorisation d'installation si nécessaire, puis remplace l'app installée sans effacer ses données; aucune application Android standard ne peut installer une mise à jour silencieusement.
 
-La saisie vocale à la demande est disponible avec le bouton microphone. L'écoute du mot-clé « Jarvis » est facultative et doit être activée dans **Paramètres** : Android exige la permission micro, une notification permanente et la reconnaissance vocale hors ligne de l'appareil (Android 12+). Le mot-clé est détecté localement; seule la phrase reconnue après activation est envoyée au serveur JARVIS. Le micro reste alors ouvert jusqu'à désactivation. L'économie d'énergie du fabricant ou un redémarrage du téléphone peuvent interrompre ce service; relancez JARVIS pour le réactiver.
+La dictée à la demande est disponible avec le bouton microphone; elle ouvre une interface vocale plein écran animée et la réponse peut être lue à voix haute lorsque le moteur vocal français du téléphone est installé. La reconnaissance s'arrête après chaque phrase transcrite. Le wake word en arrière-plan et l'interruption vocale mains libres pendant une réponse ne sont pas encore implémentés. JARVIS ne conserve pas le microphone ouvert en arrière-plan.
 
 Les mises à jour sont téléchargées depuis les GitHub Releases et la signature est comparée à celle de l'app installée avant de demander à Android l'installation. Android remplace l'APK de façon atomique et conserve les données; l'autorisation de sources inconnues peut être demandée une fois. Pour publier une nouvelle version, incrémentez `versionCode` et `versionName`, puis lancez `.\publish_android_release.ps1`. Conservez la clé debug Android de ce PC pour que les versions publiées puissent mettre à jour l'app déjà installée.

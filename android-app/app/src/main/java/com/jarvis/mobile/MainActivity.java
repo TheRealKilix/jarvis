@@ -1,25 +1,34 @@
 package com.jarvis.mobile;
 
 import android.animation.ObjectAnimator;
+import android.animation.AnimatorSet;
+import android.app.Dialog;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.provider.MediaStore;
 import android.content.res.ColorStateList;
 import android.annotation.SuppressLint;
 import android.graphics.Typeface;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.Editable;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -41,7 +50,12 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.File;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -58,6 +72,10 @@ public class MainActivity extends Activity {
     private static final int ERROR = 0xffff8c8c;
     private static final int REQUEST_VOICE_PERMISSIONS = 41;
     private static final int REQUEST_INSTALL_PERMISSION = 42;
+    private static final int REQUEST_ATTACH_IMAGES = 43;
+    private static final int REQUEST_ANDROID_CONTROL_NOTIFICATIONS = 44;
+    private static final int REQUEST_ANDROID_CONTROL_CONTACTS = 45;
+    private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newCachedThreadPool();
@@ -117,14 +135,27 @@ public class MainActivity extends Activity {
     private ProgressBar voiceStatusProgress;
     private TextView settingsVoiceStatus;
     private TextView settingsPermissionStatus;
+    private TextView androidDeviceStatus;
+    private boolean androidControlPermissionPending;
     private TextView settingsVersionStatus;
+    private TextView attachmentStatus;
+    private LinearLayout attachmentPreviews;
+    private ProgressBar attachmentProgress;
+    private Dialog immersiveVoiceDialog;
+    private TextView immersiveVoiceStatus;
+    private TextView immersiveVoiceTranscript;
+    private View immersiveVoiceOrb;
+    private AnimatorSet immersiveVoiceAnimation;
     private FrameLayout customModal;
     private TextView customModalError;
     private boolean settingsOpen;
 
     private final List<String> installedModels = new ArrayList<>();
     private JSONArray conversations = new JSONArray();
+    private JSONArray pendingImages = new JSONArray();
     private String currentEmail = "";
+    private String currentRole = "user";
+    private int currentUserId = -1;
     private String activeConversationId;
     private String activeConversationTitle = "Nouvelle conversation";
     private String selectedModel = "";
@@ -135,59 +166,74 @@ public class MainActivity extends Activity {
     private boolean destroyed;
     private boolean returnToChatAfterSetup;
     private boolean voicePermissionPending;
-    private boolean pendingWakeWordEnable;
     private boolean receiverRegistered;
     private boolean updateCheckRunning;
     private boolean waitingForInstallPermission;
     private boolean voiceCaptureActive;
+    private boolean imagePicking;
+    private int pendingImageBytes;
+    private boolean speakNextResponse;
+    private boolean initialScreenReady;
     private AppUpdater.Update availableUpdate;
     private File pendingUpdateFile;
     private String conversationActionsId;
+    private FrameLayout screenBeforeUpdate;
+    private TextToSpeech responseTts;
+    private boolean responseTtsReady;
+    private boolean responseTtsInitialized;
+    private final ArrayDeque<String> pendingSpeechSegments = new ArrayDeque<>();
+    private VoiceSpeechChunker voiceSpeechChunker;
+    private boolean voiceSpeechStreamComplete;
+    private boolean voiceSpeechActive;
+    private boolean voiceSpeechUnavailableReported;
+    private boolean lastVoiceUtteranceDone;
+    private int voiceUtteranceSequence;
+    private String lastVoiceUtteranceId;
     private final BroadcastReceiver voiceReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
-            String type = intent.getStringExtra(VoiceWakeService.EXTRA_EVENT);
-            String text = intent.getStringExtra(VoiceWakeService.EXTRA_TEXT);
-            String response = intent.getStringExtra(VoiceWakeService.EXTRA_RESPONSE);
-            String conversationId = intent.getStringExtra(VoiceWakeService.EXTRA_CONVERSATION_ID);
-            if (VoiceWakeService.EVENT_STATE.equals(type)) {
-                if (text != null && text.equals("Réponse terminée")) {
-                    voiceCaptureActive = false;
-                    hideVoiceStatus();
-                } else if (text != null && text.equals("Dialogue terminé")) {
-                    voiceCaptureActive = false;
-                    showVoiceStatus(api.isWakeWordEnabled()
-                            ? "Écoute active · dites « Ok Jarvis »"
-                            : "Dialogue vocal terminé.", api.isWakeWordEnabled());
-                } else if (text != null && text.equals("Écoute désactivée")) {
-                    voiceCaptureActive = false;
-                    showVoiceStatus(text, false);
-                } else if (text != null && text.equals("Écoute activée")) {
-                    voiceCaptureActive = false;
-                    showVoiceStatus(text, true);
-                } else if (text != null && !text.isEmpty()) {
-                    boolean active = text.contains("écoute")
-                            || text.contains("réfléchit")
-                            || text.contains("répond")
-                            || text.contains("Reconnaissance vocale Android");
-                    showVoiceStatus(text, active);
+            String type = intent.getStringExtra(VoiceCaptureService.EXTRA_EVENT);
+            String text = intent.getStringExtra(VoiceCaptureService.EXTRA_TEXT);
+            String response = intent.getStringExtra(VoiceCaptureService.EXTRA_RESPONSE);
+            if (VoiceCaptureService.EVENT_STATE.equals(type)) {
+                if (text != null && !text.isEmpty()) {
+                    showVoiceStatus(text, !text.toLowerCase(Locale.ROOT).contains("erreur"));
                 }
-            } else if (VoiceWakeService.EVENT_RESULT.equals(type)) {
-                showVoiceStatus("JARVIS répond à voix haute…", true);
-                if (conversationId != null && !conversationId.isEmpty()) {
-                    activeConversationId = conversationId;
-                    api.setActiveConversationId(conversationId);
-                    selectConversation(conversationId);
-                    loadConversationList();
+            } else if (VoiceCaptureService.EVENT_PARTIAL.equals(type)) {
+                if (text != null && !text.isEmpty()) {
+                    updateImmersiveVoiceTranscript(text);
+                    showVoiceStatus("Reconnu : " + text, true);
                 }
-            } else if (VoiceWakeService.EVENT_ERROR.equals(type)) {
+            } else if (VoiceCaptureService.EVENT_TRANSCRIPT.equals(type)) {
                 voiceCaptureActive = false;
+                if (text == null || text.trim().isEmpty()) {
+                    showVoiceStatus("Aucun texte reconnu. Réessaie en parlant plus près du micro.",
+                            false);
+                } else if (sending || composer == null) {
+                    showVoiceStatus("Texte reconnu, mais un autre message est déjà en cours.",
+                            false);
+                } else {
+                    updateImmersiveVoiceTranscript(text);
+                    showVoiceStatus("JARVIS réfléchit à votre demande…", true);
+                    speakNextResponse = true;
+                    composer.setText(text);
+                    sendMessage();
+                }
+            } else if (VoiceCaptureService.EVENT_ERROR.equals(type)) {
+                voiceCaptureActive = false;
+                speakNextResponse = false;
                 showVoiceStatus(response == null
                         ? "La reconnaissance vocale a échoué." : response, false);
             }
         }
     };
+
+    static boolean isVisible() {
+        return activityVisible;
+    }
+
+    private static volatile boolean activityVisible;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -196,6 +242,8 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BACKGROUND);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         api = new JarvisApi(this);
+        stopService(new Intent(this, VoiceCaptureService.class));
+        initResponseSpeech();
         registerVoiceReceiver();
         checkForUpdate(false);
         if (api.isServerConfirmed()) {
@@ -203,6 +251,7 @@ public class MainActivity extends Activity {
             verifySavedServer();
         } else {
             showServerSetup("");
+            completeInitialNavigation();
         }
     }
 
@@ -213,17 +262,31 @@ public class MainActivity extends Activity {
                 JSONObject session = api.getMe();
                 runOnMain(() -> {
                     if (session.optBoolean("authenticated")) {
-                        startChat(session.optString("email"));
+                        startChat(
+                                session.optString("email"),
+                                session.optString("role", "user"),
+                                session.optInt("id", -1));
                     } else {
                         setupRequired = session.optBoolean("setup_required");
                         showAuth(setupRequired, "");
                     }
+                    completeInitialNavigation();
                 });
             } catch (Exception exception) {
-                runOnMain(() -> showServerSetup(
-                        "JARVIS est inaccessible. Vérifiez le tunnel ou remplacez l’adresse Cloudflare."));
+                runOnMain(() -> {
+                    showServerSetup(
+                            "JARVIS est inaccessible. Vérifiez le tunnel ou remplacez l’adresse Cloudflare.");
+                    completeInitialNavigation();
+                });
             }
         });
+    }
+
+    private void completeInitialNavigation() {
+        initialScreenReady = true;
+        if (availableUpdate != null && screenBeforeUpdate == null) {
+            showUpdatePrompt(availableUpdate);
+        }
     }
 
     private void showSplash(String message) {
@@ -367,7 +430,10 @@ public class MainActivity extends Activity {
                 JSONObject session = api.getMe();
                 runOnMain(() -> {
                     if (session.optBoolean("authenticated")) {
-                        startChat(session.optString("email"));
+                        startChat(
+                                session.optString("email"),
+                                session.optString("role", "user"),
+                                session.optInt("id", -1));
                     } else {
                         setupRequired = session.optBoolean("setup_required");
                         String note = health.optBoolean("available", true)
@@ -518,7 +584,9 @@ public class MainActivity extends Activity {
                     throw new IOException("Session non conservée. Vérifiez l’adresse HTTPS du serveur.");
                 }
                 String account = session.optString("email", result.optString("email", email));
-                runOnMain(() -> startChat(account));
+                String role = session.optString("role", "user");
+                int userId = session.optInt("id", -1);
+                runOnMain(() -> startChat(account, role, userId));
             } catch (Exception exception) {
                 runOnMain(() -> {
                     if (authError != null) {
@@ -534,11 +602,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void startChat(String email) {
+    private void startChat(String email, String role, int userId) {
         currentEmail = email;
+        currentRole = role;
+        currentUserId = userId;
         activeConversationId = null;
         activeConversationTitle = "Nouvelle conversation";
         chatOpen = true;
+        ensureAndroidControlStarted();
         buildChatScreen();
         setConnectionState("Chargement de vos conversations…", true);
         network.execute(() -> {
@@ -570,9 +641,6 @@ public class MainActivity extends Activity {
                     renderConversationList();
                     setConnectionState("Connecté", true);
                     startStats();
-                    if (api.isWakeWordEnabled() && hasVoicePermissions()) {
-                        startVoiceService(true);
-                    }
                 });
             } catch (Exception exception) {
                 runOnMain(() -> {
@@ -585,6 +653,20 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void ensureAndroidControlStarted() {
+        if (!api.isAndroidDeviceControlEnabled()) return;
+        Intent start = new Intent(this, AndroidControlService.class)
+                .setAction(AndroidControlService.ACTION_ENABLE);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(start);
+            else startService(start);
+            api.setAndroidDeviceControlEnabled(true);
+        } catch (RuntimeException exception) {
+            api.setAndroidDeviceControlEnabled(false);
+            showToast("Contrôle Android indisponible : " + exception.getMessage());
+        }
     }
 
     private void buildChatScreen() {
@@ -660,6 +742,32 @@ public class MainActivity extends Activity {
         LinearLayout dock = vertical();
         dock.setPadding(dp(13), dp(9), dp(13), dp(13));
         dock.setBackgroundColor(BACKGROUND);
+
+        attachmentStatus = label("", 12, ACCENT, Typeface.NORMAL);
+        attachmentStatus.setPadding(dp(8), dp(4), dp(8), dp(8));
+        attachmentStatus.setVisibility(View.GONE);
+        attachmentStatus.setContentDescription("Retirer les images jointes");
+        attachmentStatus.setOnClickListener(view -> clearPendingImages());
+        dock.addView(attachmentStatus, fullWidth());
+        attachmentPreviews = horizontal();
+        attachmentPreviews.setGravity(Gravity.CENTER_VERTICAL);
+        attachmentPreviews.setVisibility(View.GONE);
+        HorizontalScrollView attachmentScroll = new HorizontalScrollView(this);
+        attachmentScroll.setHorizontalScrollBarEnabled(false);
+        attachmentScroll.setVerticalScrollBarEnabled(false);
+        attachmentScroll.addView(attachmentPreviews,
+                new HorizontalScrollView.LayoutParams(-2, dp(64)));
+        dock.addView(attachmentScroll, fullWidth());
+        attachmentProgress = new ProgressBar(this);
+        attachmentProgress.setIndeterminate(true);
+        attachmentProgress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        attachmentProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams attachmentProgressParams = new LinearLayout.LayoutParams(
+                dp(20), dp(20));
+        attachmentProgressParams.leftMargin = dp(8);
+        attachmentProgressParams.bottomMargin = dp(6);
+        dock.addView(attachmentProgress, attachmentProgressParams);
+        updateAttachmentStatus();
 
         voiceStatusPanel = horizontal();
         voiceStatusPanel.setGravity(Gravity.CENTER_VERTICAL);
@@ -742,6 +850,13 @@ public class MainActivity extends Activity {
         });
         row.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
 
+        addIcon(row, "image", "Joindre une image", 42, view -> {
+            if (sending) {
+                showToast("Attendez la fin de la réponse avant de joindre une image.");
+            } else {
+                chooseImages();
+            }
+        });
         addIcon(row, "mic", "Mode vocal", 42, view -> startVoiceCapture());
         sendButton = primaryIconButton("send", 46);
         sendButton.setContentDescription("Envoyer le message");
@@ -799,6 +914,17 @@ public class MainActivity extends Activity {
         conversationList = vertical();
         listScroll.addView(conversationList);
         drawer.addView(listScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        if ("admin".equals(currentRole)) {
+            TextView administration = drawerAction("Administration");
+            LinearLayout.LayoutParams adminParams = new LinearLayout.LayoutParams(-1, dp(44));
+            adminParams.topMargin = dp(8);
+            drawer.addView(administration, adminParams);
+            administration.setOnClickListener(view -> {
+                closeDrawer();
+                showAdminScreen();
+            });
+        }
 
         addDivider(drawer);
         LinearLayout account = horizontal();
@@ -969,20 +1095,343 @@ public class MainActivity extends Activity {
         scrollToBottom();
     }
 
+    private void initResponseSpeech() {
+        responseTts = new TextToSpeech(this, status -> runOnUiThread(() -> {
+            responseTtsInitialized = true;
+            if (status == TextToSpeech.SUCCESS && responseTts != null) {
+                int languageStatus = responseTts.setLanguage(Locale.FRENCH);
+                responseTtsReady = languageStatus != TextToSpeech.LANG_MISSING_DATA
+                        && languageStatus != TextToSpeech.LANG_NOT_SUPPORTED;
+                if (responseTtsReady) {
+                    responseTts.setSpeechRate(0.96f);
+                    responseTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        @Override
+                        public void onStart(String utteranceId) {
+                            runOnMain(() ->
+                                    showVoiceStatus("JARVIS parle pendant qu’il rédige…", true));
+                        }
+
+                        @Override
+                        public void onDone(String utteranceId) {
+                            runOnMain(() -> {
+                                if (voiceSpeechStreamComplete
+                                        && utteranceId.equals(lastVoiceUtteranceId)) {
+                                    lastVoiceUtteranceDone = true;
+                                    voiceSpeechActive = false;
+                                    showVoiceStatus("Réponse vocale terminée.", false);
+                                    closeImmersiveVoice();
+                                } else if (utteranceId.equals(lastVoiceUtteranceId)) {
+                                    lastVoiceUtteranceDone = true;
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onError(String utteranceId) {
+                            runOnMain(() ->
+                                    showVoiceStatus("La synthèse vocale a échoué.", false));
+                        }
+                    });
+                }
+            }
+            if (!responseTtsReady) {
+                pendingSpeechSegments.clear();
+                if (voiceSpeechActive) reportVoiceSpeechUnavailable();
+                return;
+            }
+            while (!pendingSpeechSegments.isEmpty()) {
+                enqueueSpeechSegment(pendingSpeechSegments.removeFirst());
+            }
+        }));
+    }
+
+    private void startVoiceSpeechStream() {
+        voiceSpeechChunker = new VoiceSpeechChunker();
+        pendingSpeechSegments.clear();
+        voiceSpeechStreamComplete = false;
+        voiceSpeechActive = true;
+        voiceSpeechUnavailableReported = false;
+        lastVoiceUtteranceDone = false;
+        lastVoiceUtteranceId = null;
+    }
+
+    private void queueVoiceSpeech(String chunk) {
+        if (!voiceSpeechActive || voiceSpeechChunker == null) return;
+        for (String segment : voiceSpeechChunker.append(chunk)) {
+            queueSpeechSegment(segment);
+        }
+    }
+
+    private void finishVoiceSpeechStream() {
+        if (!voiceSpeechActive && voiceSpeechChunker == null) return;
+        if (voiceSpeechChunker != null) {
+            for (String segment : voiceSpeechChunker.finish()) {
+                queueSpeechSegment(segment);
+            }
+            voiceSpeechChunker = null;
+        }
+        voiceSpeechStreamComplete = true;
+        if (!responseTtsInitialized) {
+            showVoiceStatus("JARVIS termine sa réponse · préparation de la voix…", true);
+        } else if (lastVoiceUtteranceId == null) {
+            voiceSpeechActive = false;
+            showVoiceStatus("Réponse reçue.", false);
+            closeImmersiveVoice();
+        } else if (lastVoiceUtteranceDone) {
+            voiceSpeechActive = false;
+            showVoiceStatus("Réponse vocale terminée.", false);
+            closeImmersiveVoice();
+        }
+    }
+
+    private void queueSpeechSegment(String text) {
+        String cleaned = cleanSpeechText(text);
+        if (cleaned.isEmpty()) return;
+        if (!responseTtsInitialized) {
+            pendingSpeechSegments.addLast(cleaned);
+            return;
+        }
+        if (!responseTtsReady || responseTts == null) {
+            reportVoiceSpeechUnavailable();
+            return;
+        }
+        enqueueSpeechSegment(cleaned);
+    }
+
+    private void enqueueSpeechSegment(String text) {
+        if (!responseTtsReady || responseTts == null) return;
+        String utteranceId = "jarvis-response-" + ++voiceUtteranceSequence;
+        lastVoiceUtteranceId = utteranceId;
+        lastVoiceUtteranceDone = false;
+        if (responseTts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+                == TextToSpeech.ERROR) {
+            showVoiceStatus("Impossible de lire la réponse à voix haute.", false);
+        }
+    }
+
+    private void reportVoiceSpeechUnavailable() {
+        if (voiceSpeechUnavailableReported) return;
+        voiceSpeechUnavailableReported = true;
+        showVoiceStatus(
+                "La voix française n’est pas disponible sur ce téléphone. La réponse reste affichée.",
+                false);
+    }
+
+    private String cleanSpeechText(String text) {
+        return text.replaceAll("(?m)^\\s*[-*+]\\s+", "")
+                .replaceAll("\\[([^]]+)]\\([^)]*\\)", "$1")
+                .replaceAll("[*_#>]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private void chooseImages() {
+        int remaining = 4 - pendingImages.length();
+        if (remaining <= 0) {
+            showToast("Vous avez déjà joint le maximum de quatre images.");
+            return;
+        }
+
+        Intent picker;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            picker = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            picker.setType("image/*");
+            picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, remaining);
+        } else {
+            picker = new Intent(Intent.ACTION_GET_CONTENT);
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType("image/*");
+            picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            startActivityForResult(picker, REQUEST_ATTACH_IMAGES);
+        } catch (android.content.ActivityNotFoundException exception) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw exception;
+            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.setType("image/*");
+            fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            startActivityForResult(fallback, REQUEST_ATTACH_IMAGES);
+        }
+    }
+
+    private void receivePickedImages(Intent data) {
+        if (imagePicking) return;
+        List<Uri> selected = new ArrayList<>();
+        ClipData clips = data.getClipData();
+        if (clips != null) {
+            for (int index = 0; index < clips.getItemCount(); index++) {
+                selected.add(clips.getItemAt(index).getUri());
+            }
+        } else if (data.getData() != null) {
+            selected.add(data.getData());
+        }
+        if (selected.isEmpty()) return;
+        if (pendingImages.length() + selected.size() > 4) {
+            showToast("Joignez au maximum quatre images.");
+            return;
+        }
+
+        int existingBytes = pendingImageBytes;
+        JSONArray existingImages = copyImages(pendingImages);
+        imagePicking = true;
+        if (attachmentProgress != null) attachmentProgress.setVisibility(View.VISIBLE);
+        network.execute(() -> {
+            JSONArray combined = existingImages;
+            int totalBytes = existingBytes;
+            try {
+                for (Uri uri : selected) {
+                    String mimeType = getContentResolver().getType(uri);
+                    if ("image/jpg".equalsIgnoreCase(mimeType)) mimeType = "image/jpeg";
+                    if (!Arrays.asList("image/jpeg", "image/png", "image/webp")
+                            .contains(mimeType)) {
+                        throw new IOException("Formats acceptés : JPEG, PNG et WebP.");
+                    }
+                    byte[] imageBytes = readImage(uri, MAX_IMAGE_BYTES - totalBytes);
+                    totalBytes += imageBytes.length;
+                    combined.put(new JSONObject()
+                            .put("mime_type", mimeType)
+                            .put("data", Base64.encodeToString(imageBytes, Base64.NO_WRAP)));
+                }
+                JSONArray result = combined;
+                int imageBytes = totalBytes;
+                runOnMain(() -> {
+                    imagePicking = false;
+                    if (attachmentProgress != null) {
+                        attachmentProgress.setVisibility(View.GONE);
+                    }
+                    pendingImages = result;
+                    pendingImageBytes = imageBytes;
+                    updateAttachmentStatus();
+                });
+            } catch (Exception exception) {
+                runOnMain(() -> {
+                    imagePicking = false;
+                    if (attachmentProgress != null) {
+                        attachmentProgress.setVisibility(View.GONE);
+                    }
+                    showToast(exception.getMessage());
+                });
+            }
+        });
+    }
+
+    private byte[] readImage(Uri uri, int maximumBytes) throws IOException {
+        if (maximumBytes <= 0) throw new IOException("La taille totale des images dépasse 8 Mo.");
+        InputStream input = getContentResolver().openInputStream(uri);
+        if (input == null) throw new IOException("Impossible de lire l’image sélectionnée.");
+        try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = source.read(buffer)) != -1) {
+                if (output.size() + count > maximumBytes) {
+                    throw new IOException("La taille totale des images dépasse 8 Mo.");
+                }
+                output.write(buffer, 0, count);
+            }
+            if (output.size() == 0) throw new IOException("L’image sélectionnée est vide.");
+            return output.toByteArray();
+        }
+    }
+
+    private JSONArray copyImages(JSONArray source) {
+        JSONArray copy = new JSONArray();
+        for (int index = 0; index < source.length(); index++) {
+            JSONObject image = source.optJSONObject(index);
+            if (image != null) copy.put(image);
+        }
+        return copy;
+    }
+
+    private void updateAttachmentStatus() {
+        if (attachmentStatus == null) return;
+        int count = pendingImages.length();
+        attachmentStatus.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        attachmentStatus.setText(
+                count + " image" + (count == 1 ? "" : "s") + " jointe"
+                        + (count == 1 ? "" : "s"));
+        if (attachmentPreviews == null) return;
+        attachmentPreviews.removeAllViews();
+        attachmentPreviews.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        for (int index = 0; index < count; index++) {
+            JSONObject image = pendingImages.optJSONObject(index);
+            if (image == null) continue;
+            byte[] data = Base64.decode(image.optString("data", ""), Base64.DEFAULT);
+            FrameLayout preview = new FrameLayout(this);
+            LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(dp(56), dp(56));
+            previewParams.rightMargin = dp(7);
+            ImageView thumbnail = new ImageView(this);
+            thumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumbnail.setImageBitmap(decodeThumbnail(data));
+            thumbnail.setContentDescription("Image jointe " + (index + 1));
+            preview.addView(thumbnail, new FrameLayout.LayoutParams(-1, -1));
+            TextView remove = label("×", 16, TEXT, Typeface.BOLD);
+            remove.setGravity(Gravity.CENTER);
+            remove.setBackground(roundRect(0xdd11151b, BORDER, 10));
+            remove.setContentDescription("Retirer l’image " + (index + 1));
+            FrameLayout.LayoutParams removeParams = new FrameLayout.LayoutParams(dp(22), dp(22),
+                    Gravity.TOP | Gravity.END);
+            preview.addView(remove, removeParams);
+            int imageIndex = index;
+            remove.setOnClickListener(view -> removePendingImage(imageIndex));
+            attachmentPreviews.addView(preview, previewParams);
+        }
+    }
+
+    private android.graphics.Bitmap decodeThumbnail(byte[] image) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = Math.max(
+                1, Math.max(bounds.outWidth, bounds.outHeight) / 112);
+        return BitmapFactory.decodeByteArray(image, 0, image.length, options);
+    }
+
+    private void removePendingImage(int index) {
+        JSONArray remaining = new JSONArray();
+        pendingImageBytes = 0;
+        for (int imageIndex = 0; imageIndex < pendingImages.length(); imageIndex++) {
+            JSONObject image = pendingImages.optJSONObject(imageIndex);
+            if (image == null || imageIndex == index) continue;
+            remaining.put(image);
+            pendingImageBytes += image.optString("data", "").length() * 3 / 4;
+        }
+        pendingImages = remaining;
+        updateAttachmentStatus();
+    }
+
+    private void clearPendingImages() {
+        pendingImages = new JSONArray();
+        pendingImageBytes = 0;
+        updateAttachmentStatus();
+    }
+
     private void sendMessage() {
         if (sending || composer == null) return;
         String message = composer.getText().toString().trim();
+        JSONArray images = copyImages(pendingImages);
+        if (message.isEmpty() && images.length() > 0) message = "Décris cette image.";
         if (message.isEmpty()) return;
 
+        boolean voiceResponse = speakNextResponse;
+        speakNextResponse = false;
+        String finalMessage = message;
+        if (voiceResponse) startVoiceSpeechStream();
         sending = true;
         composer.setText("");
         sendButton.setEnabled(false);
         sendButton.setAlpha(0.45f);
-        addMessage("user", message);
+        addMessage(
+                "user",
+                images.length() == 0
+                        ? message
+                        : message + "\n\nImage(s) jointe(s) : " + images.length());
         MessageHandle thinking = addThinkingMessage();
         String conversationId = activeConversationId;
         String model = selectedModel;
         StringBuilder answer = new StringBuilder();
+        if (voiceResponse) showVoiceStatus("JARVIS réfléchit…", true);
 
         network.execute(() -> {
             try {
@@ -1002,19 +1451,30 @@ public class MainActivity extends Activity {
                     });
                 }
                 String finalTargetId = targetId;
-                api.streamMessage(finalTargetId, message, model, chunk -> {
+                api.streamMessage(finalTargetId, finalMessage, model, images, chunk -> {
                     answer.append(chunk);
                     String current = answer.toString();
-                    runOnMain(() -> updateStreamingMessage(thinking, current));
+                    runOnMain(() -> {
+                        updateStreamingMessage(thinking, current);
+                        if (voiceResponse) queueVoiceSpeech(chunk);
+                        if (voiceResponse && current.length() == chunk.length()) {
+                            showVoiceStatus("JARVIS rédige sa réponse…", true);
+                        }
+                    });
                 });
                 String result = answer.toString();
                 runOnMain(() -> {
                     finishStreamingMessage(thinking, result);
+                    clearPendingImages();
                     sending = false;
                     sendButton.setEnabled(true);
                     sendButton.setAlpha(1f);
                     composer.requestFocus();
                     loadConversationList();
+                    if (voiceResponse) finishVoiceSpeechStream();
+                    if (voiceResponse && result.isEmpty()) {
+                        showVoiceStatus("JARVIS n’a renvoyé aucune réponse.", false);
+                    }
                 });
             } catch (Exception exception) {
                 String partial = answer.toString();
@@ -1023,6 +1483,11 @@ public class MainActivity extends Activity {
                     sending = false;
                     sendButton.setEnabled(true);
                     sendButton.setAlpha(1f);
+                    if (voiceResponse) {
+                        finishVoiceSpeechStream();
+                        showVoiceStatus("Échec de la réponse JARVIS : "
+                                + exception.getMessage(), false);
+                    }
                     showToast(exception.getMessage());
                 });
             }
@@ -1230,10 +1695,14 @@ public class MainActivity extends Activity {
             showToast("Aucun modèle Ollama disponible.");
             return;
         }
-        String[] names = installedModels.toArray(new String[0]);
+        String[] names = new String[installedModels.size() + 1];
+        names[0] = "Automatique · JARVIS choisit";
         Runnable[] actions = new Runnable[names.length];
-        for (int i = 0; i < names.length; i++) {
-            String chosen = names[i];
+        for (int i = 1; i < names.length; i++) {
+            names[i] = installedModels.get(i - 1);
+        }
+        for (int i = 0; i < actions.length; i++) {
+            String chosen = i == 0 ? "auto" : names[i];
             actions[i] = () -> {
                 network.execute(() -> {
                     try {
@@ -1253,24 +1722,11 @@ public class MainActivity extends Activity {
         showCustomMenu("Choisir un modèle", names, actions);
     }
 
-    private void toggleWakeWord() {
-        if (api.isWakeWordEnabled()) {
-            api.setWakeWordEnabled(false);
-            stopService(new Intent(this, VoiceWakeService.class));
-            showVoiceStatus("Écoute permanente désactivée.", false);
-            if (settingsOpen) buildSettingsScreen();
-            return;
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            showVoiceStatus("Aucun service de reconnaissance vocale Android n’est installé.", false);
-            return;
-        }
-        pendingWakeWordEnable = true;
-        requestVoicePermissions();
-    }
-
     private void startVoiceCapture() {
-        pendingWakeWordEnable = false;
+        if (sending) {
+            showVoiceStatus("Attendez la fin de la réponse avant de parler.", false);
+            return;
+        }
         requestVoicePermissions();
     }
 
@@ -1291,7 +1747,7 @@ public class MainActivity extends Activity {
             requestPermissions(missing.toArray(new String[0]), REQUEST_VOICE_PERMISSIONS);
             return;
         }
-        startVoiceService(pendingWakeWordEnable);
+        startVoiceService();
     }
 
     private boolean hasVoicePermissions() {
@@ -1299,36 +1755,137 @@ public class MainActivity extends Activity {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startVoiceService(boolean keepListening) {
+    private void startVoiceService() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            api.setWakeWordEnabled(false);
             showVoiceStatus("Aucun service de reconnaissance vocale Android n’est installé.", false);
             return;
         }
-        Intent service = new Intent(this, VoiceWakeService.class)
-                .setAction(keepListening
-                        ? VoiceWakeService.ACTION_WAKE_ALWAYS
-                        : VoiceWakeService.ACTION_LISTEN_ONCE)
-                .putExtra(VoiceWakeService.EXTRA_CONVERSATION_ID,
-                        activeConversationId == null ? "" : activeConversationId)
-                .putExtra(VoiceWakeService.EXTRA_MODEL, selectedModel);
-        if (keepListening) api.setWakeWordEnabled(true);
-        voiceCaptureActive = !keepListening;
-        showVoiceStatus(keepListening
-                ? "Écoute active · dites « Ok Jarvis »"
-                : "JARVIS vous écoute…", true);
+        Intent service = new Intent(this, VoiceCaptureService.class)
+                .setAction(VoiceCaptureService.ACTION_LISTEN_ONCE);
+        voiceCaptureActive = true;
+        showVoiceStatus("Activation du microphone…", true);
+        showImmersiveVoice();
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
             else startService(service);
-            if (settingsOpen && keepListening) buildSettingsScreen();
         } catch (RuntimeException exception) {
-            if (keepListening) api.setWakeWordEnabled(false);
+            voiceCaptureActive = false;
+            closeImmersiveVoice();
             showVoiceStatus("Impossible de démarrer le service vocal : "
                     + exception.getMessage(), false);
         }
     }
 
+    private void showImmersiveVoice() {
+        if (isFinishing() || isDestroyed()) return;
+        if (immersiveVoiceDialog != null && immersiveVoiceDialog.isShowing()) return;
+
+        Dialog dialog = new Dialog(this);
+        LinearLayout content = vertical();
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(28), dp(28), dp(28), dp(24));
+        content.setBackgroundColor(BACKGROUND);
+
+        TextView title = label("JARVIS", 18, TEXT, Typeface.BOLD);
+        title.setLetterSpacing(0.18f);
+        title.setGravity(Gravity.CENTER);
+        content.addView(title, centered(-1, dp(36)));
+
+        FrameLayout orb = new FrameLayout(this);
+        GradientDrawable glow = new GradientDrawable();
+        glow.setShape(GradientDrawable.OVAL);
+        glow.setColor(0xff223d50);
+        glow.setStroke(dp(1), 0xff7acfff);
+        orb.setBackground(glow);
+        orb.setElevation(dp(20));
+        TextView core = label("J", 66, ACCENT, Typeface.BOLD);
+        core.setGravity(Gravity.CENTER);
+        orb.addView(core, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams orbParams = centered(dp(190), dp(190));
+        orbParams.topMargin = dp(62);
+        orbParams.bottomMargin = dp(42);
+        content.addView(orb, orbParams);
+
+        immersiveVoiceStatus = label("JARVIS vous écoute…", 17, ACCENT, Typeface.BOLD);
+        immersiveVoiceStatus.setGravity(Gravity.CENTER);
+        content.addView(immersiveVoiceStatus, fullWidth());
+        immersiveVoiceTranscript = label("Parlez naturellement", 14, MUTED, Typeface.NORMAL);
+        immersiveVoiceTranscript.setGravity(Gravity.CENTER);
+        immersiveVoiceTranscript.setMinHeight(dp(56));
+        immersiveVoiceTranscript.setPadding(0, dp(10), 0, dp(10));
+        content.addView(immersiveVoiceTranscript, fullWidth());
+
+        TextView close = textButton("Arrêter");
+        close.setTextColor(TEXT);
+        close.setBackground(roundRect(SURFACE_RAISED, BORDER, 18));
+        LinearLayout.LayoutParams closeParams = centered(-1, dp(50));
+        closeParams.topMargin = dp(42);
+        content.addView(close, closeParams);
+        close.setOnClickListener(view -> stopVoiceInteraction());
+
+        dialog.setContentView(content);
+        dialog.setCancelable(false);
+        dialog.setOnDismissListener(ignored -> {
+            if (immersiveVoiceAnimation != null) {
+                immersiveVoiceAnimation.cancel();
+                immersiveVoiceAnimation = null;
+            }
+            immersiveVoiceDialog = null;
+            immersiveVoiceStatus = null;
+            immersiveVoiceTranscript = null;
+            immersiveVoiceOrb = null;
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setStatusBarColor(BACKGROUND);
+            dialog.getWindow().setNavigationBarColor(BACKGROUND);
+        }
+        immersiveVoiceDialog = dialog;
+        immersiveVoiceOrb = orb;
+        animateImmersiveVoice(1200);
+    }
+
+    private void animateImmersiveVoice(long durationMs) {
+        if (immersiveVoiceOrb == null) return;
+        if (immersiveVoiceAnimation != null) immersiveVoiceAnimation.cancel();
+        ObjectAnimator scaleX = ObjectAnimator.ofFloat(
+                immersiveVoiceOrb, View.SCALE_X, 0.96f, 1.04f);
+        ObjectAnimator scaleY = ObjectAnimator.ofFloat(
+                immersiveVoiceOrb, View.SCALE_Y, 0.96f, 1.04f);
+        for (ObjectAnimator animator : Arrays.asList(scaleX, scaleY)) {
+            animator.setDuration(durationMs);
+            animator.setRepeatCount(ObjectAnimator.INFINITE);
+            animator.setRepeatMode(ObjectAnimator.REVERSE);
+        }
+        immersiveVoiceAnimation = new AnimatorSet();
+        immersiveVoiceAnimation.playTogether(scaleX, scaleY);
+        immersiveVoiceAnimation.start();
+    }
+
+    private void updateImmersiveVoiceTranscript(String text) {
+        if (immersiveVoiceTranscript != null) {
+            immersiveVoiceTranscript.setText(text == null || text.isEmpty()
+                    ? "Parlez naturellement" : text);
+        }
+    }
+
+    private void closeImmersiveVoice() {
+        if (immersiveVoiceDialog != null && immersiveVoiceDialog.isShowing()) {
+            immersiveVoiceDialog.dismiss();
+        }
+    }
+
     private void showVoiceStatus(String status, boolean active) {
+        if (immersiveVoiceStatus != null) {
+            immersiveVoiceStatus.setText(status);
+            immersiveVoiceStatus.setTextColor(active ? ACCENT : MUTED);
+            animateImmersiveVoice(status.contains("parle") ? 800
+                    : status.contains("réfléchit") ? 650 : 1200);
+        }
         if (voiceStatusPanel != null && voiceStatusText != null) {
             voiceStatusText.setText(status);
             voiceStatusText.setTextColor(active ? ACCENT : ERROR);
@@ -1343,41 +1900,25 @@ public class MainActivity extends Activity {
 
     private void hideVoiceStatus() {
         if (voiceStatusPanel != null) voiceStatusPanel.setVisibility(View.GONE);
-        if (settingsVoiceStatus != null) {
-            settingsVoiceStatus.setText(api.isWakeWordEnabled()
-                    ? "Écoute active · dites « Ok Jarvis »" : "Mode vocal inactif");
-        }
+        if (settingsVoiceStatus != null) settingsVoiceStatus.setText("Mode vocal à la demande");
     }
 
     private void stopVoiceInteraction() {
-        if (voiceCaptureActive) {
-            Intent cancel = new Intent(this, VoiceWakeService.class)
-                    .setAction(VoiceWakeService.ACTION_CANCEL_CAPTURE);
-            try {
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(cancel);
-                else startService(cancel);
-            } catch (RuntimeException exception) {
-                showVoiceStatus("Impossible d’arrêter le dialogue : "
-                        + exception.getMessage(), false);
-            }
-            voiceCaptureActive = false;
-            showVoiceStatus(api.isWakeWordEnabled()
-                    ? "Écoute active · dites « Ok Jarvis »"
-                    : "Écoute arrêtée.", api.isWakeWordEnabled());
-        } else {
-            boolean wakeEnabled = api.isWakeWordEnabled();
-            if (wakeEnabled) api.setWakeWordEnabled(false);
-            stopService(new Intent(this, VoiceWakeService.class));
-            showVoiceStatus(wakeEnabled
-                    ? "Écoute permanente désactivée."
-                    : "Écoute arrêtée.", false);
-        }
+        stopService(new Intent(this, VoiceCaptureService.class));
+        voiceCaptureActive = false;
+        speakNextResponse = false;
+        voiceSpeechActive = false;
+        voiceSpeechChunker = null;
+        pendingSpeechSegments.clear();
+        if (responseTts != null) responseTts.stop();
+        closeImmersiveVoice();
+        showVoiceStatus("Écoute arrêtée.", false);
         if (settingsOpen) buildSettingsScreen();
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private void registerVoiceReceiver() {
-        IntentFilter filter = new IntentFilter(VoiceWakeService.ACTION_VOICE_EVENT);
+        IntentFilter filter = new IntentFilter(VoiceCaptureService.ACTION_VOICE_EVENT);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(voiceReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -1409,7 +1950,7 @@ public class MainActivity extends Activity {
                     if (settingsVersionStatus != null) {
                         settingsVersionStatus.setText("Version " + found.version + " disponible.");
                     }
-                    showUpdatePrompt(found, notifyWhenCurrent);
+                    if (initialScreenReady) showUpdatePrompt(found);
                 } else {
                     if (settingsVersionStatus != null) {
                         settingsVersionStatus.setText(error == null
@@ -1433,14 +1974,77 @@ public class MainActivity extends Activity {
         checkForUpdate(false);
     }
 
-    private void showUpdatePrompt(AppUpdater.Update update, boolean automatic) {
+    private void showUpdatePrompt(AppUpdater.Update update) {
         String notes = update.notes == null ? "" : update.notes.trim();
-        if (notes.length() > 900) notes = notes.substring(0, 900) + "…";
-        String message = "Nouvelle version " + update.version + " disponible."
-                + (notes.isEmpty() ? "" : "\n\n" + notes)
-                + "\n\nAndroid remplacera l’application après votre confirmation. Vos données restent conservées.";
-        showCustomConfirmation(automatic ? "Mise à jour JARVIS" : "Version disponible",
-                message, "Télécharger et installer", () -> downloadUpdate(update), false);
+        screenBeforeUpdate = root;
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BACKGROUND);
+        LinearLayout page = vertical();
+        page.addView(brandBar("back", view -> dismissUpdateScreen()));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = vertical();
+        content.setPadding(dp(22), dp(28), dp(22), dp(18));
+
+        TextView eyebrow = label("MISE À JOUR DISPONIBLE", 11, ACCENT, Typeface.BOLD);
+        eyebrow.setLetterSpacing(0.1f);
+        content.addView(eyebrow);
+        TextView title = label("JARVIS évolue", 30, TEXT, Typeface.BOLD);
+        LinearLayout.LayoutParams titleParams = fullWidth();
+        titleParams.topMargin = dp(8);
+        content.addView(title, titleParams);
+        TextView version = label("Version " + update.version, 15, ACCENT, Typeface.BOLD);
+        LinearLayout.LayoutParams versionParams = fullWidth();
+        versionParams.topMargin = dp(10);
+        content.addView(version, versionParams);
+        TextView installed = label("Version installée : " + BuildConfig.VERSION_NAME,
+                12, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams installedParams = fullWidth();
+        installedParams.topMargin = dp(5);
+        content.addView(installed, installedParams);
+
+        LinearLayout notesCard = settingsCard();
+        LinearLayout.LayoutParams notesCardParams = fullWidth();
+        notesCardParams.topMargin = dp(24);
+        notesCard.addView(label("Nouveautés et corrections", 15, TEXT, Typeface.BOLD));
+        View releaseNotes = MessageRenderer.render(this,
+                notes.isEmpty() ? "Améliorations et corrections de stabilité." : notes);
+        LinearLayout.LayoutParams notesParams = fullWidth();
+        notesParams.topMargin = dp(12);
+        notesCard.addView(releaseNotes, notesParams);
+        content.addView(notesCard, notesCardParams);
+
+        TextView install = primaryButton("Télécharger et installer");
+        LinearLayout.LayoutParams installParams = fullWidth();
+        installParams.topMargin = dp(22);
+        content.addView(install, installParams);
+        install.setOnClickListener(view -> downloadUpdate(update));
+        TextView later = textButton("Plus tard");
+        later.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams laterParams = fullWidth();
+        laterParams.topMargin = dp(10);
+        content.addView(later, laterParams);
+        later.setOnClickListener(view -> dismissUpdateScreen());
+        TextView installNote = label(
+                "Android vous demandera de confirmer l’installation. Vos conversations et paramètres restent conservés.",
+                11, MUTED, Typeface.NORMAL);
+        installNote.setGravity(Gravity.CENTER);
+        installNote.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams noteParams = fullWidth();
+        noteParams.topMargin = dp(12);
+        content.addView(installNote, noteParams);
+
+        scroll.addView(content);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+    }
+
+    private void dismissUpdateScreen() {
+        if (screenBeforeUpdate == null) return;
+        root = screenBeforeUpdate;
+        screenBeforeUpdate = null;
+        setContentView(root);
     }
 
     private void downloadUpdate(AppUpdater.Update update) {
@@ -1505,10 +2109,30 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(
             int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_ANDROID_CONTROL_NOTIFICATIONS
+                && androidControlPermissionPending) {
+            androidControlPermissionPending = false;
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                showToast("Autorisez les notifications pour activer le contrôle Android.");
+            } else {
+                startAndroidControl();
+            }
+            return;
+        }
+        if (requestCode == REQUEST_ANDROID_CONTROL_CONTACTS) {
+            if (settingsOpen && settingsPermissionStatus != null) {
+                settingsPermissionStatus.setText(permissionSummary());
+            }
+            showToast(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    ? "Accès aux contacts autorisé."
+                    : "L’accès aux contacts reste désactivé.");
+            return;
+        }
         if (requestCode != REQUEST_VOICE_PERMISSIONS || !voicePermissionPending) return;
         voicePermissionPending = false;
         if (!hasVoicePermissions()) {
-            pendingWakeWordEnable = false;
             showVoiceStatus("Le microphone est nécessaire. Autorisez-le dans les paramètres de l’application.",
                     false);
             if (settingsPermissionStatus != null) {
@@ -1516,13 +2140,16 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        startVoiceService(pendingWakeWordEnable);
-        pendingWakeWordEnable = false;
+        startVoiceService();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_ATTACH_IMAGES) {
+            if (resultCode == RESULT_OK && data != null) receivePickedImages(data);
+            return;
+        }
         if (requestCode == REQUEST_INSTALL_PERMISSION && waitingForInstallPermission) {
             waitingForInstallPermission = false;
             if (Build.VERSION.SDK_INT >= 26
@@ -1537,6 +2164,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityVisible = true;
         if (settingsOpen && settingsPermissionStatus != null) {
             settingsPermissionStatus.setText(permissionSummary());
         }
@@ -1547,11 +2175,146 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onPause() {
+        activityVisible = false;
+        super.onPause();
+    }
+
     private void showSettings() {
         settingsOpen = true;
         chatOpen = false;
         mainHandler.removeCallbacks(statsRefresh);
         buildSettingsScreen();
+    }
+
+    private void showAdminScreen() {
+        if (!"admin".equals(currentRole)) {
+            showToast("Accès réservé à l’administrateur.");
+            return;
+        }
+        settingsOpen = true;
+        chatOpen = false;
+        mainHandler.removeCallbacks(statsRefresh);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BACKGROUND);
+        LinearLayout page = vertical();
+        page.addView(brandBar("close", view -> showSettings()));
+        TextView loading = label("Chargement des comptes…", 14, MUTED, Typeface.NORMAL);
+        loading.setGravity(Gravity.CENTER);
+        page.addView(loading, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        network.execute(() -> {
+            try {
+                JSONArray users = api.getAdminUsers();
+                runOnMain(() -> buildAdminScreen(users));
+            } catch (Exception exception) {
+                runOnMain(() -> {
+                    showSettings();
+                    showToast(exception.getMessage());
+                });
+            }
+        });
+    }
+
+    private void buildAdminScreen(JSONArray users) {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BACKGROUND);
+        LinearLayout page = vertical();
+        page.addView(brandBar("close", view -> showSettings()));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = vertical();
+        content.setPadding(dp(20), dp(15), dp(20), dp(28));
+
+        TextView title = label("Administration", 27, TEXT, Typeface.BOLD);
+        content.addView(title);
+        TextView subtitle = label(
+                users.length() + " compte" + (users.length() == 1 ? "" : "s") + " JARVIS",
+                13, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams subtitleParams = fullWidth();
+        subtitleParams.topMargin = dp(5);
+        content.addView(subtitle, subtitleParams);
+
+        if (users.length() == 0) {
+            TextView empty = label("Aucun compte disponible.", 13, MUTED, Typeface.NORMAL);
+            LinearLayout.LayoutParams emptyParams = fullWidth();
+            emptyParams.topMargin = dp(20);
+            content.addView(empty, emptyParams);
+        }
+        for (int index = 0; index < users.length(); index++) {
+            JSONObject user = users.optJSONObject(index);
+            if (user == null) continue;
+            int userId = user.optInt("id", -1);
+            String email = user.optString("email", "Compte");
+            String role = user.optString("role", "user");
+            boolean online = user.optBoolean("is_online");
+            LinearLayout card = settingsCard();
+            LinearLayout.LayoutParams cardParams = fullWidth();
+            cardParams.topMargin = dp(12);
+            content.addView(card, cardParams);
+
+            TextView identity = label(
+                    (online ? "●  " : "○  ") + email,
+                    14, online ? 0xff70dc9c : TEXT, Typeface.BOLD);
+            card.addView(identity);
+            TextView stats = label(
+                    (role.equals("admin") ? "Administrateur" : "Utilisateur")
+                            + " · " + user.optInt("conversation_count") + " conversations"
+                            + " · " + user.optInt("message_count") + " messages",
+                    12, MUTED, Typeface.NORMAL);
+            LinearLayout.LayoutParams statsParams = fullWidth();
+            statsParams.topMargin = dp(5);
+            card.addView(stats, statsParams);
+
+            if (userId != currentUserId) {
+                String nextRole = role.equals("admin") ? "user" : "admin";
+                addSettingsAction(
+                        card,
+                        role.equals("admin") ? "Rétrograder en utilisateur" : "Donner les droits admin",
+                        view -> changeAdminRole(userId, nextRole),
+                        false);
+                addSettingsAction(
+                        card,
+                        "Supprimer le compte",
+                        view -> showCustomConfirmation(
+                                "Supprimer ce compte ?",
+                                email + " et ses conversations seront supprimés.",
+                                "Supprimer",
+                                () -> deleteAdminUser(userId),
+                                true),
+                        true);
+            }
+        }
+
+        scroll.addView(content);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+    }
+
+    private void changeAdminRole(int userId, String role) {
+        network.execute(() -> {
+            try {
+                api.updateUserRole(userId, role);
+                JSONArray users = api.getAdminUsers();
+                runOnMain(() -> buildAdminScreen(users));
+            } catch (Exception exception) {
+                runOnMain(() -> showToast(exception.getMessage()));
+            }
+        });
+    }
+
+    private void deleteAdminUser(int userId) {
+        network.execute(() -> {
+            try {
+                api.deleteUserAccount(userId);
+                JSONArray users = api.getAdminUsers();
+                runOnMain(() -> buildAdminScreen(users));
+            } catch (Exception exception) {
+                runOnMain(() -> showToast(exception.getMessage()));
+            }
+        });
     }
 
     private void buildSettingsScreen() {
@@ -1575,6 +2338,20 @@ public class MainActivity extends Activity {
         subtitleParams.topMargin = dp(6);
         content.addView(subtitle, subtitleParams);
 
+        addSettingsHeading(content, "APPLICATIONS DU TÉLÉPHONE");
+        LinearLayout apps = settingsCard();
+        apps.addView(label("Applications installées", 15, TEXT, Typeface.BOLD));
+        TextView appsDescription = label(
+                "Parcourez les applications lançables et choisissez l’application musicale "
+                        + "ou le navigateur utilisé par JARVIS.",
+                12, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams appsDescriptionParams = fullWidth();
+        appsDescriptionParams.topMargin = dp(5);
+        apps.addView(appsDescription, appsDescriptionParams);
+        addSettingsAction(
+                apps, "Ouvrir les applications", view -> showAndroidAppsScreen(), false);
+        content.addView(apps, fullWidth());
+
         addSettingsHeading(content, "COMPTE");
         LinearLayout account = settingsCard();
         account.addView(label(currentEmail.isEmpty() ? "Compte JARVIS" : currentEmail,
@@ -1597,27 +2374,66 @@ public class MainActivity extends Activity {
         addSettingsAction(server, "Modifier l’adresse du serveur", view -> showServerSetup(""), false);
         content.addView(server, fullWidth());
 
+        addSettingsHeading(content, "CONTRÔLE ANDROID");
+        LinearLayout deviceControl = settingsCard();
+        deviceControl.addView(label(
+                "Commandes à distance autorisées", 15, TEXT, Typeface.BOLD));
+        androidDeviceStatus = label(
+                api.isAndroidDeviceControlEnabled()
+                        ? "Connexion au téléphone…"
+                        : "Désactivé · les commandes ne sont pas exécutées en arrière-plan.",
+                12, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams deviceStatusParams = fullWidth();
+        deviceStatusParams.topMargin = dp(6);
+        deviceControl.addView(androidDeviceStatus, deviceStatusParams);
+        TextView mediaAccessNote = label(
+                "L’accès aux notifications est requis par Android pour piloter une session "
+                        + "multimédia active. JARVIS ne transmet pas le contenu de vos notifications.",
+                11, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams mediaAccessNoteParams = fullWidth();
+        mediaAccessNoteParams.topMargin = dp(8);
+        deviceControl.addView(mediaAccessNote, mediaAccessNoteParams);
+        addSettingsAction(
+                deviceControl,
+                api.isAndroidDeviceControlEnabled()
+                        ? "Désactiver le contrôle Android"
+                        : "Activer le contrôle Android",
+                view -> toggleAndroidControl(),
+                api.isAndroidDeviceControlEnabled());
+        addSettingsAction(
+                deviceControl,
+                MediaSessionControlService.hasAccess(this)
+                        ? "Accès au contrôle multimédia activé"
+                        : "Autoriser le contrôle réel du lecteur multimédia",
+                view -> openMediaControlSettings(),
+                false);
+        addSettingsAction(
+                deviceControl,
+                checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                        == PackageManager.PERMISSION_GRANTED
+                        ? "Autorisation Contacts activée"
+                        : "Autoriser Contacts pour préparer un appel",
+                view -> requestAndroidContactsPermission(),
+                false);
+        addSettingsAction(
+                deviceControl,
+                "Configurer Accessibilité (verrouillage/capture)",
+                view -> requestAndroidLockPermission(),
+                false);
+        content.addView(deviceControl, fullWidth());
+        refreshAndroidDeviceStatus();
+
         addSettingsHeading(content, "VOIX");
         LinearLayout voice = settingsCard();
-        voice.addView(label("Écoute « Ok Jarvis »", 15, TEXT, Typeface.BOLD));
-        settingsVoiceStatus = label(api.isWakeWordEnabled()
-                        ? "Écoute active en arrière-plan"
-                        : "Écoute permanente désactivée",
+        voice.addView(label("Dictée vocale", 15, TEXT, Typeface.BOLD));
+        settingsVoiceStatus = label("Mode vocal à la demande · aucune écoute en arrière-plan",
                 12, MUTED, Typeface.NORMAL);
         LinearLayout.LayoutParams voiceStatusParams = fullWidth();
         voiceStatusParams.topMargin = dp(5);
         voice.addView(settingsVoiceStatus, voiceStatusParams);
-        TextView wakeButton = primaryButton(api.isWakeWordEnabled()
-                ? "Désactiver l’écoute permanente"
-                : "Activer l’écoute permanente");
-        LinearLayout.LayoutParams wakeParams = fullWidth();
-        wakeParams.topMargin = dp(13);
-        voice.addView(wakeButton, wakeParams);
-        wakeButton.setOnClickListener(view -> toggleWakeWord());
-        addSettingsAction(voice, "Tester le micro", view -> startVoiceCapture(), false);
         TextView voiceNote = label(
-                "L’écoute en arrière-plan utilise le service vocal disponible sur Android. "
-                        + "La disponibilité hors ligne dépend du téléphone.",
+                "Touchez le micro pour dicter un message. La transcription et la réponse vocale "
+                        + "utilisent les services disponibles sur ce téléphone.",
                 11, MUTED, Typeface.NORMAL);
         voiceNote.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams voiceNoteParams = fullWidth();
@@ -1656,6 +2472,194 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    private void showAndroidAppsScreen() {
+        settingsOpen = true;
+        chatOpen = false;
+        mainHandler.removeCallbacks(statsRefresh);
+        buildAndroidAppsScreen();
+    }
+
+    private void buildAndroidAppsScreen() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BACKGROUND);
+        LinearLayout page = vertical();
+        page.addView(brandBar("close", view -> showSettings()));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = vertical();
+        content.setPadding(dp(20), dp(12), dp(20), dp(30));
+        content.addView(label("Applications", 28, TEXT, Typeface.BOLD));
+        TextView explanation = label(
+                "JARVIS peut ouvrir les applications installées. Les intégrations affichées "
+                        + "sont limitées aux recherches Web et au contrôle média Android. "
+                        + "Pour lecture/pause, activez l’accès multimédia dans Contrôle Android.",
+                13, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams explanationParams = fullWidth();
+        explanationParams.topMargin = dp(6);
+        content.addView(explanation, explanationParams);
+
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("Rechercher une application");
+        search.setTextColor(TEXT);
+        search.setHintTextColor(MUTED);
+        search.setPadding(dp(14), 0, dp(14), 0);
+        search.setBackground(roundRect(SURFACE, BORDER, 14));
+        LinearLayout.LayoutParams searchParams = fullWidth();
+        searchParams.topMargin = dp(16);
+        searchParams.height = dp(50);
+        content.addView(search, searchParams);
+
+        LinearLayout appList = vertical();
+        LinearLayout.LayoutParams listParams = fullWidth();
+        listParams.topMargin = dp(12);
+        content.addView(appList, listParams);
+        List<AndroidAppEntry> installedApps = getInstalledAndroidApps();
+        Runnable renderApps = () -> renderAndroidApps(appList, installedApps, search.getText().toString());
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+
+            @Override
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+                renderApps.run();
+            }
+
+            @Override
+            public void afterTextChanged(Editable value) { }
+        });
+        renderApps.run();
+        scroll.addView(content);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+    }
+
+    private List<AndroidAppEntry> getInstalledAndroidApps() {
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        LinkedHashMap<String, AndroidAppEntry> uniqueApps = new LinkedHashMap<>();
+        for (ResolveInfo resolved : getPackageManager().queryIntentActivities(launcher, 0)) {
+            String packageName = resolved.activityInfo.packageName;
+            if (uniqueApps.containsKey(packageName)) continue;
+            CharSequence appLabel = resolved.loadLabel(getPackageManager());
+            uniqueApps.put(packageName, new AndroidAppEntry(
+                    packageName,
+                    appLabel == null ? packageName : appLabel.toString(),
+                    resolved.loadIcon(getPackageManager())));
+        }
+        ArrayList<AndroidAppEntry> apps = new ArrayList<>(uniqueApps.values());
+        apps.sort((left, right) -> left.label.compareToIgnoreCase(right.label));
+        return apps;
+    }
+
+    private void renderAndroidApps(
+            LinearLayout container, List<AndroidAppEntry> apps, String filter) {
+        container.removeAllViews();
+        String normalizedFilter = filter.trim().toLowerCase(Locale.ROOT);
+        int shown = 0;
+        for (AndroidAppEntry app : apps) {
+            if (!app.label.toLowerCase(Locale.ROOT).contains(normalizedFilter)
+                    && !app.packageName.toLowerCase(Locale.ROOT).contains(normalizedFilter)) {
+                continue;
+            }
+            shown++;
+            String capability = app.integrationCapability();
+            String selectedPackage = capability.isEmpty()
+                    ? "" : api.getAndroidAppIntegration(capability);
+            boolean linked = app.packageName.equals(selectedPackage);
+            LinearLayout card = settingsCard();
+            LinearLayout heading = horizontal();
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            ImageView icon = new ImageView(this);
+            icon.setImageDrawable(app.icon);
+            heading.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            LinearLayout nameBox = vertical();
+            nameBox.setPadding(dp(12), 0, 0, 0);
+            nameBox.addView(label(app.label, 15, TEXT, Typeface.BOLD));
+            TextView packageLabel = label(app.packageName, 10, MUTED, Typeface.NORMAL);
+            packageLabel.setSingleLine(true);
+            packageLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nameBox.addView(packageLabel, fullWidth());
+            heading.addView(nameBox, new LinearLayout.LayoutParams(0, -2, 1));
+            card.addView(heading, fullWidth());
+
+            TextView feature = label(
+                    capability.isEmpty() ? "Ouverture de l’application"
+                            : "Intégration " + (capability.equals("music")
+                                    ? "lecteur musical" : "recherche Web")
+                                    + (linked ? " · liée à JARVIS" : ""),
+                    11, linked ? ACCENT : MUTED, Typeface.NORMAL);
+            LinearLayout.LayoutParams featureParams = fullWidth();
+            featureParams.topMargin = dp(7);
+            card.addView(feature, featureParams);
+            addSettingsAction(card, "Ouvrir", view -> openInstalledApp(app), false);
+            if (!capability.isEmpty()) {
+                addSettingsAction(
+                        card,
+                        linked ? "Délier de JARVIS"
+                                : "Lier comme " + (capability.equals("music")
+                                        ? "lecteur musical" : "navigateur de recherche"),
+                        view -> {
+                            api.setAndroidAppIntegration(
+                                    capability, linked ? "" : app.packageName);
+                            renderAndroidApps(container, apps, filter);
+                        },
+                        linked);
+            }
+            LinearLayout.LayoutParams cardParams = fullWidth();
+            cardParams.bottomMargin = dp(9);
+            container.addView(card, cardParams);
+        }
+        if (shown == 0) {
+            container.addView(label(
+                    apps.isEmpty()
+                            ? "Aucune application lançable n’a été trouvée."
+                            : "Aucune application ne correspond à cette recherche.",
+                    13, MUTED, Typeface.NORMAL));
+        }
+    }
+
+    private void openInstalledApp(AndroidAppEntry app) {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(app.packageName);
+        if (launch == null) {
+            showToast("Android ne fournit pas de lancement pour " + app.label + ".");
+            return;
+        }
+        try {
+            startActivity(launch);
+        } catch (RuntimeException exception) {
+            showToast("Impossible d’ouvrir " + app.label + " : " + exception.getMessage());
+        }
+    }
+
+    private static final class AndroidAppEntry {
+        final String packageName;
+        final String label;
+        final android.graphics.drawable.Drawable icon;
+
+        AndroidAppEntry(
+                String packageName, String label, android.graphics.drawable.Drawable icon) {
+            this.packageName = packageName;
+            this.label = label;
+            this.icon = icon;
+        }
+
+        String integrationCapability() {
+            if (packageName.equals("com.spotify.music")
+                    || packageName.equals("com.google.android.apps.youtube.music")) {
+                return "music";
+            }
+            if (packageName.equals("com.android.chrome")
+                    || packageName.equals("com.chrome.beta")
+                    || packageName.equals("org.mozilla.firefox")
+                    || packageName.equals("com.microsoft.emmx")
+                    || packageName.equals("com.brave.browser")) {
+                return "search";
+            }
+            return "";
+        }
+    }
+
     private void addSettingsHeading(LinearLayout parent, String value) {
         TextView heading = label(value, 10, MUTED, Typeface.BOLD);
         heading.setLetterSpacing(0.1f);
@@ -1691,7 +2695,138 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED
                 ? "Notifications : autorisées" : "Notifications : refusées";
-        return microphone + "\n" + notifications;
+        String contacts = checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                == PackageManager.PERMISSION_GRANTED
+                ? "Contacts : autorisés" : "Contacts : non autorisés";
+        return microphone + "\n" + notifications + "\n" + contacts;
+    }
+
+    private void toggleAndroidControl() {
+        if (api.isAndroidDeviceControlEnabled()) {
+            Intent stop = new Intent(this, AndroidControlService.class)
+                    .setAction(AndroidControlService.ACTION_DISABLE);
+            startService(stop);
+            api.setAndroidDeviceControlEnabled(false);
+            api.setAndroidDeviceControlStatus("Contrôle Android désactivé.");
+            showSettings();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            androidControlPermissionPending = true;
+            requestPermissions(
+                    new String[] {android.Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_ANDROID_CONTROL_NOTIFICATIONS);
+            return;
+        }
+        startAndroidControl();
+    }
+
+    private void startAndroidControl() {
+        Intent start = new Intent(this, AndroidControlService.class)
+                .setAction(AndroidControlService.ACTION_ENABLE);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(start);
+            else startService(start);
+            api.setAndroidDeviceControlEnabled(true);
+            api.setAndroidDeviceControlStatus("Connexion au serveur JARVIS en cours.");
+            showSettings();
+            showToast("Contrôle Android activé. La notification JARVIS reste visible.");
+        } catch (RuntimeException exception) {
+            api.setAndroidDeviceControlEnabled(false);
+            showToast("Android a refusé le service en arrière-plan : " + exception.getMessage());
+        }
+    }
+
+    private void requestAndroidContactsPermission() {
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                == PackageManager.PERMISSION_GRANTED) {
+            showToast("L’accès aux contacts est déjà autorisé.");
+            return;
+        }
+        showCustomConfirmation(
+                "Autoriser les contacts",
+                "JARVIS utilise cette autorisation uniquement pour trouver un numéro demandé "
+                        + "et ouvrir le composeur. L’appel nécessite toujours votre confirmation.",
+                "Continuer",
+                () -> requestPermissions(
+                        new String[] {android.Manifest.permission.READ_CONTACTS},
+                        REQUEST_ANDROID_CONTROL_CONTACTS),
+                false);
+    }
+
+    private void requestAndroidLockPermission() {
+        showCustomConfirmation(
+                "Actions système Android",
+                "Android exige d’activer manuellement le service JARVIS dans Accessibilité. "
+                        + "Il n’inspecte pas les fenêtres et ne fait aucun clic; il demande uniquement "
+                        + "à Android les actions système que vous commandez, comme verrouiller l’écran "
+                        + "ou prendre une capture.",
+                "Ouvrir les réglages",
+                () -> {
+                    try {
+                        startActivity(new Intent(
+                                android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (RuntimeException exception) {
+                        showToast("Impossible d’ouvrir les réglages d’accessibilité : "
+                                + exception.getMessage());
+                    }
+                },
+                false);
+    }
+
+    private void openMediaControlSettings() {
+        try {
+            startActivity(new Intent(
+                    android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+        } catch (RuntimeException exception) {
+            showToast("Impossible d’ouvrir les réglages d’accès aux notifications : "
+                    + exception.getMessage());
+        }
+    }
+
+    private void refreshAndroidDeviceStatus() {
+        TextView status = androidDeviceStatus;
+        if (status == null) return;
+        network.execute(() -> {
+            try {
+                JSONArray devices = api.getAndroidDevices();
+                JSONObject ownDevice = null;
+                String deviceId = api.getAndroidDeviceId();
+                if (devices != null) {
+                    for (int i = 0; i < devices.length(); i++) {
+                        JSONObject device = devices.optJSONObject(i);
+                        if (device != null && deviceId.equals(device.optString("device_id"))) {
+                            ownDevice = device;
+                            break;
+                        }
+                    }
+                }
+                JSONObject finalDevice = ownDevice;
+                runOnMain(() -> {
+                    if (androidDeviceStatus != status) return;
+                    if (finalDevice == null) {
+                        status.setText(api.isAndroidDeviceControlEnabled()
+                                ? api.getAndroidDeviceControlStatus()
+                                        + " Aucun téléphone actif n’est encore enregistré sur le serveur."
+                                : "Désactivé · les commandes ne sont pas exécutées en arrière-plan.");
+                        return;
+                    }
+                    String connected = finalDevice.optBoolean("connected")
+                            ? "Connecté" : "Hors ligne";
+                    int battery = finalDevice.optInt("battery_percent", -1);
+                    status.setText(connected + " · " + finalDevice.optString("device_name")
+                            + (battery >= 0 ? " · Batterie " + battery + "%" : ""));
+                });
+            } catch (Exception exception) {
+                runOnMain(() -> {
+                    if (androidDeviceStatus == status) {
+                        status.setText("État du téléphone indisponible : " + exception.getMessage());
+                    }
+                });
+            }
+        });
     }
 
     private void openAppPermissions() {
@@ -1704,9 +2839,12 @@ public class MainActivity extends Activity {
     private void logout() {
         closeDrawer();
         mainHandler.removeCallbacks(statsRefresh);
-        api.setWakeWordEnabled(false);
         api.setActiveConversationId("");
-        stopService(new Intent(this, VoiceWakeService.class));
+        clearPendingImages();
+        stopService(new Intent(this, VoiceCaptureService.class));
+        Intent stopAndroidControl = new Intent(this, AndroidControlService.class)
+                .setAction(AndroidControlService.ACTION_DISABLE);
+        startService(stopAndroidControl);
         network.execute(() -> {
             String error = null;
             try {
@@ -1858,7 +2996,12 @@ public class MainActivity extends Activity {
 
     private void updateModelButton() {
         if (modelButton == null) return;
-        modelButton.setText((selectedModel.isEmpty() ? "Choisir un modèle" : selectedModel) + "  ⌄");
+        String label = selectedModel.isEmpty()
+                ? "Choisir un modèle"
+                : "auto".equals(selectedModel)
+                        ? "Automatique · JARVIS choisit"
+                        : selectedModel;
+        modelButton.setText(label + "  ⌄");
     }
 
     private void startStats() {
@@ -2139,6 +3282,8 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (customModal != null) {
             dismissCustomModal();
+        } else if (screenBeforeUpdate != null) {
+            dismissUpdateScreen();
         } else if (drawer != null && drawer.getVisibility() == View.VISIBLE) {
             closeDrawer();
         } else if (settingsOpen) {
@@ -2159,6 +3304,11 @@ public class MainActivity extends Activity {
             unregisterReceiver(voiceReceiver);
             receiverRegistered = false;
         }
+        if (responseTts != null) {
+            responseTts.stop();
+            responseTts.shutdown();
+            responseTts = null;
+        }
         super.onDestroy();
     }
 
@@ -2171,6 +3321,56 @@ public class MainActivity extends Activity {
             this.card = card;
             this.value = value;
             this.detail = detail;
+        }
+    }
+
+    private static final class VoiceSpeechChunker {
+        private final StringBuilder segment = new StringBuilder();
+        private boolean insideCodeBlock;
+        private int pendingBackticks;
+
+        List<String> append(String chunk) {
+            ArrayList<String> completed = new ArrayList<>();
+            if (chunk == null) return completed;
+            for (int i = 0; i < chunk.length(); i++) {
+                char character = chunk.charAt(i);
+                if (character == '`') {
+                    pendingBackticks++;
+                    if (pendingBackticks == 3) {
+                        if (!insideCodeBlock) flushSegment(completed);
+                        insideCodeBlock = !insideCodeBlock;
+                        pendingBackticks = 0;
+                    }
+                    continue;
+                }
+                pendingBackticks = 0;
+                if (insideCodeBlock) continue;
+                segment.append(character);
+                if (character == '.' || character == '!' || character == '?'
+                        || character == '\n') {
+                    flushSegment(completed);
+                } else if (segment.length() >= 180) {
+                    int boundary = segment.lastIndexOf(" ");
+                    if (boundary >= 120) {
+                        completed.add(segment.substring(0, boundary));
+                        segment.delete(0, boundary + 1);
+                    }
+                }
+            }
+            return completed;
+        }
+
+        List<String> finish() {
+            ArrayList<String> completed = new ArrayList<>();
+            if (!insideCodeBlock) flushSegment(completed);
+            pendingBackticks = 0;
+            return completed;
+        }
+
+        private void flushSegment(List<String> completed) {
+            if (segment.length() == 0) return;
+            completed.add(segment.toString());
+            segment.setLength(0);
         }
     }
 

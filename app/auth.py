@@ -92,6 +92,63 @@ def init_db() -> None:
         )
         """
     )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS generated_images (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            model TEXT NOT NULL,
+            elapsed_seconds REAL NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS android_devices (
+            device_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            device_name TEXT NOT NULL,
+            battery_percent INTEGER,
+            permissions_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 0,
+            last_seen TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS android_commands (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL REFERENCES android_devices(device_id) ON DELETE CASCADE,
+            action TEXT NOT NULL,
+            parameters_json TEXT NOT NULL,
+            requires_confirmation INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'dispatched', 'completed', 'failed', 'requires_confirmation')),
+            result_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_android_commands_pending "
+        "ON android_commands(device_id, status, created_at)"
+    )
     connection.execute("DROP TABLE IF EXISTS user_tool_preferences")
     connection.execute(
         """
@@ -190,7 +247,7 @@ def get_ai_preferences(user_id: int) -> dict[str, str]:
     ).fetchone()
     connection.close()
     if row is None:
-        return {"provider": "ollama", "model": "qwen3:8b"}
+        return {"provider": "ollama", "model": "auto"}
     return {"provider": row["provider"], "model": row["model"]}
 
 
@@ -221,12 +278,120 @@ def mark_user_active(user_id: int) -> None:
     connection.close()
 
 
+def mark_user_offline_if_no_sessions(user_id: int) -> None:
+    connection = get_db()
+    active_session = connection.execute(
+        "SELECT 1 FROM sessions WHERE user_id = ? AND expires_at > ? LIMIT 1",
+        (user_id, _now().isoformat()),
+    ).fetchone()
+    if active_session is None:
+        connection.execute("UPDATE users SET is_online = 0 WHERE id = ?", (user_id,))
+        connection.commit()
+    connection.close()
+
+
 def mark_user_offline_if_needed(user_id: int) -> None:
     connection = get_db()
     connection.execute(
         "UPDATE users SET is_online = 0 WHERE id = ? AND last_seen < ?",
         (user_id, (_now() - timedelta(minutes=5)).isoformat()),
     )
+    connection.commit()
+    connection.close()
+
+
+def list_users_for_admin() -> list[dict[str, Any]]:
+    connection = get_db()
+    rows = connection.execute(
+        """
+        SELECT u.id, u.email, u.role, u.created_at, u.last_seen, u.is_online,
+            (SELECT COUNT(*) FROM conversations c WHERE c.user_id = u.id) AS conversation_count,
+            (
+                SELECT COUNT(*)
+                FROM conversations c
+                JOIN conversation_messages m ON m.conversation_id = c.id
+                WHERE c.user_id = u.id AND m.role IN ('user', 'assistant')
+            ) AS message_count
+        FROM users u
+        ORDER BY u.created_at ASC, u.id ASC
+        """
+    ).fetchall()
+    connection.close()
+
+    online_cutoff = _now() - timedelta(minutes=5)
+    users = []
+    for row in rows:
+        try:
+            last_seen = datetime.fromisoformat(row["last_seen"])
+            is_online = bool(row["is_online"]) and last_seen >= online_cutoff
+        except (TypeError, ValueError):
+            is_online = False
+        users.append({
+            "id": row["id"],
+            "email": row["email"],
+            "role": row["role"],
+            "created_at": row["created_at"],
+            "last_seen": row["last_seen"],
+            "is_online": is_online,
+            "conversation_count": row["conversation_count"],
+            "message_count": row["message_count"],
+        })
+    return users
+
+
+def update_user_role(user_id: int, role: str, acting_admin_id: int) -> None:
+    if role not in {"admin", "user"}:
+        raise ValueError("Le rôle doit être administrateur ou utilisateur.")
+    if user_id == acting_admin_id:
+        raise ValueError("Vous ne pouvez pas modifier vos propres permissions.")
+
+    connection = get_db()
+    connection.execute("BEGIN IMMEDIATE")
+    target = connection.execute(
+        "SELECT role FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    if target is None:
+        connection.rollback()
+        connection.close()
+        raise ValueError("Ce compte n’existe plus.")
+    if target["role"] == "admin" and role != "admin":
+        admin_count = connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin'"
+        ).fetchone()[0]
+        if admin_count <= 1:
+            connection.rollback()
+            connection.close()
+            raise ValueError("Le dernier administrateur ne peut pas être rétrogradé.")
+
+    connection.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+    connection.commit()
+    connection.close()
+
+
+def delete_user_account(user_id: int, acting_admin_id: int) -> None:
+    if user_id == acting_admin_id:
+        raise ValueError("Vous ne pouvez pas supprimer votre propre compte.")
+
+    connection = get_db()
+    connection.execute("BEGIN IMMEDIATE")
+    target = connection.execute(
+        "SELECT role FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    if target is None:
+        connection.rollback()
+        connection.close()
+        raise ValueError("Ce compte n’existe plus.")
+    if target["role"] == "admin":
+        admin_count = connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin'"
+        ).fetchone()[0]
+        if admin_count <= 1:
+            connection.rollback()
+            connection.close()
+            raise ValueError("Le dernier administrateur ne peut pas être supprimé.")
+
+    connection.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
     connection.commit()
     connection.close()
 
@@ -291,6 +456,7 @@ def get_current_user(request: Request) -> Optional[dict[str, Any]]:
         connection.close()
         return None
 
+    mark_user_active(row["id"])
     return {"id": row["id"], "email": row["email"], "role": row["role"]}
 
 

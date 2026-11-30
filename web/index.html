@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101113">
-  <meta name="jarvis-ui-version" content="2026-11-27">
+  <meta name="theme-color" content="#0a0c0f">
+  <meta name="jarvis-ui-version" content="2026-11-30.4">
+  <link rel="icon" type="image/jpeg" href="/assets/jarvis-icon.jpg">
   <title>JARVIS</title>
   <style>
     :root {
@@ -121,6 +122,20 @@
     .send-button { display: grid; place-items: center; width: 42px; height: 42px; min-width: 42px; padding: 0; border: 0; border-radius: 13px; background: #ececf1; color: #16171a; }
     .send-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .send-button:hover { background: #fff; }
+    .composer-tools { display: flex; align-items: end; gap: 6px; }
+    #attach-image { color: #aab4c1; }
+    #attachment-preview { display: flex; flex-wrap: wrap; gap: 7px; width: min(100%, 860px); margin: 0 auto 7px; }
+    .attachment-chip { display: flex; align-items: center; gap: 7px; padding: 5px 8px; border: 1px solid #34353a; border-radius: 9px; color: #d3dae2; background: #171c24; font-size: .75rem; }
+    .attachment-chip img { width: 30px; height: 30px; border-radius: 5px; object-fit: cover; }
+    .attachment-remove { padding: 0 3px; border: 0; color: #aab4c1; background: transparent; }
+    .message-image { display: block; width: min(100%, 640px); max-height: 65vh; margin-top: 12px; object-fit: contain; border: 1px solid #252c35; border-radius: 12px; background: #11151b; }
+    .generated-image-card { width: fit-content; max-width: 100%; margin-top: 14px; padding: 10px; border: 1px solid #252c35; border-radius: 14px; background: #11151b; }
+    .generated-image-card img { display: block; max-width: min(100%, 640px); max-height: 70vh; border-radius: 9px; object-fit: contain; }
+    .generated-image-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; color: #8e99a8; font-size: .75rem; }
+    .generated-image-meta a { color: #b7e5ff; }
+    .generation-progress { margin: 9px 0; color: #aab4c1; font-size: .8rem; }
+    .generation-progress progress { display: block; width: min(100%, 420px); height: 7px; margin-top: 7px; accent-color: #b7e5ff; }
+    .generation-cancel { margin-top: 5px; padding: 5px 9px; color: #ffaaaa; background: transparent; border: 1px solid #59343a; border-radius: 8px; font-size: .78rem; }
 
     .right-panel { display: flex; flex-direction: column; gap: 12px; padding: 18px 14px; overflow-y: auto; border-left: 1px solid #222327; }
     .info-card { padding: 15px; border: 1px solid #2b2c31; border-radius: 14px; background: #17181b; }
@@ -153,6 +168,145 @@
     #auth-error { min-height: 1.3em; color: #ff9a9a; }
     .hidden { display: none !important; }
 
+    :root {
+      background: #0a0c0f;
+      color: #f3f5f7;
+      --panel: #11151b;
+      --panel-raised: #171c24;
+      --line: #252c35;
+      --muted: #8e99a8;
+      --blue: #b7e5ff;
+    }
+    .app-layout { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); background: #0a0c0f; }
+    .app-layout.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
+    .sidebar { background: #11151b; }
+    .chat-panel { background: #0a0c0f; }
+    .right-panel { display: none; }
+    .topbar { border-bottom-color: #252c35; }
+    .topbar-start { flex: 1; }
+    .conversation-heading-meta { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+    #conversation-title { font-size: .9rem; }
+    .connection-state { gap: 6px; margin: 0; color: #8e99a8; font-size: .7rem; }
+    .status-dot { width: 7px; height: 7px; }
+    #mobile-stats { display: flex; align-items: center; gap: 8px; padding: 8px 14px 10px; border-bottom: 1px solid #252c35; }
+    .mobile-stat { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #252c35; border-radius: 11px; background: #11151b; text-align: left; }
+    .mobile-stat span { display: block; color: #8e99a8; font-size: .65rem; letter-spacing: .08em; }
+    .mobile-stat strong { display: block; margin-top: 1px; color: #f3f5f7; font-size: .9rem; }
+    #mobile-details { display: none; }
+    .message.user { background: #171c24; border-color: #252c35; }
+    #chat-form { background: #11151b; border-color: #252c35; }
+    #chat-form:focus-within { border-color: #536271; }
+    select, input, textarea { color: #f3f5f7; background: #11151b; border-color: #252c35; }
+    #auth-overlay { background: #0a0c0ff2; }
+    #auth-card { width: min(440px, 100%); padding: 30px; border-color: #252c35; border-radius: 20px; background: #11151b; box-shadow: 0 24px 80px #0008; }
+    #auth-card h1 { font-size: 1.8rem; letter-spacing: -.03em; }
+    #auth-description { margin-bottom: 24px; }
+    #auth-form { gap: 10px; }
+    #auth-form label { color: #c6ced8; font-size: .85rem; }
+    #auth-form input { height: 48px; background: #0a0c0f; border-color: #252c35; }
+    #auth-submit { height: 48px; margin-top: 8px; border: 0; border-radius: 13px; background: #e6f4ff; color: #0a0c0f; font-weight: 700; }
+    #auth-submit:hover { background: #fff; }
+    #auth-mode-toggle { display: block; width: 100%; margin-top: 14px; padding: 9px; border: 0; background: transparent; color: #b7e5ff; font-weight: 600; }
+    #auth-mode-toggle:hover { color: #fff; }
+    .brand-icon { display: block; width: 32px; height: 32px; flex: 0 0 auto; object-fit: cover; border-radius: 9px; mix-blend-mode: screen; }
+    #auth-card .brand-icon { width: 44px; height: 44px; }
+    .app-layout.logged-out { grid-template-columns: minmax(0, 1fr); }
+    .app-layout.logged-out .sidebar,
+    .app-layout.logged-out .right-panel,
+    .app-layout.logged-out .topbar,
+    .app-layout.logged-out #mobile-stats,
+    .app-layout.logged-out #mobile-details,
+    .app-layout.logged-out #messages,
+    .app-layout.logged-out .composer-wrap,
+    .app-layout.logged-out .drawer-scrim { display: none !important; }
+    .app-layout.logged-out .chat-panel { min-height: 100dvh; }
+    .app-layout.logged-out #auth-overlay { position: fixed; z-index: 20; }
+    .admin-button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; }
+    .admin-button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    .settings-button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; }
+    .settings-button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .settings-card { min-width: 0; padding: 16px; border: 1px solid #252c35; border-radius: 16px; background: #11151b; }
+    .settings-card h2 { margin: 0 0 5px; font-size: 1rem; }
+    .settings-description { margin: 0 0 14px; color: #8e99a8; font-size: .8rem; }
+    .settings-fields { display: grid; gap: 10px; }
+    .settings-fields label { display: grid; gap: 5px; color: #c6ced8; font-size: .78rem; }
+    .settings-fields select, .settings-fields input { width: 100%; min-width: 0; padding: 9px 10px; }
+    .settings-inline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .settings-status { margin: 12px 0; padding: 10px 12px; border: 1px solid #252c35; border-radius: 10px; color: #8e99a8; background: #0a0c0f; font-size: .8rem; }
+    .settings-status.online { color: #92e8b3; }
+    .settings-save { margin-top: 12px; }
+    .admin-page { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 18px clamp(14px, 3vw, 36px) 24px; overflow: auto; }
+    .admin-header { display: flex; align-items: center; gap: 14px; padding-bottom: 18px; border-bottom: 1px solid #252c35; }
+    .admin-header h1 { margin: 0; font-size: 1.4rem; }
+    .admin-header p { margin: 2px 0 0; color: #8e99a8; font-size: .82rem; }
+    .admin-header .icon-button:last-child { margin-left: auto; }
+    #admin-error { min-height: 1.4em; margin-top: 12px; color: #ff9a9a; font-size: .85rem; }
+    .server-monitor { flex: 0 0 auto; margin: 14px 0 16px; padding: 16px; border: 1px solid #252c35; border-radius: 17px; background: radial-gradient(ellipse at 92% 0, #1d344533, transparent 38%), #11151b; }
+    .server-monitor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+    .server-monitor-head h2 { margin: 0; font-size: .96rem; }
+    .server-monitor-head p { margin: 3px 0 0; color: #8e99a8; font-size: .76rem; overflow-wrap: anywhere; }
+    .server-live { display: flex; align-items: center; gap: 7px; color: #9ce8bc; font-size: .74rem; white-space: nowrap; }
+    .server-live::before { width: 7px; height: 7px; border-radius: 50%; background: #64dfa0; box-shadow: 0 0 12px #64dfa088; content: ""; animation: server-pulse 1.7s ease-in-out infinite; }
+    .server-live.offline { color: #ffaaaa; }
+    .server-live.offline::before { background: #fa7777; box-shadow: none; animation: none; }
+    @keyframes server-pulse { 50% { opacity: .4; transform: scale(.8); } }
+    .server-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .server-metric-card { min-width: 0; padding: 10px 11px; border: 1px solid #252c35; border-radius: 12px; background: #0c1015; }
+    .server-metric-card span { display: block; color: #8e99a8; font-size: .66rem; letter-spacing: .06em; text-transform: uppercase; }
+    .server-metric-card strong { display: block; overflow: hidden; margin-top: 3px; color: #f3f5f7; font-size: 1rem; text-overflow: ellipsis; white-space: nowrap; }
+    .server-metric-card small { display: block; overflow: hidden; margin-top: 2px; color: #8491a0; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+    .server-chart-card { margin-top: 10px; padding: 10px 12px 6px; border: 1px solid #252c35; border-radius: 12px; background: #0c1015; }
+    .server-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .server-chart-head h3 { margin: 0; font-size: .75rem; font-weight: 650; }
+    #server-ping { color: #a9bacb; font-size: .7rem; }
+    #server-history { display: block; width: 100%; height: 132px; margin-top: 4px; }
+    .server-chart-legend { display: flex; flex-wrap: wrap; gap: 12px; color: #9aa8b8; font-size: .66rem; }
+    .server-chart-legend span::before { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--legend-color); content: ""; vertical-align: 1px; }
+    .admin-content { display: grid; grid-template-columns: minmax(230px, .75fr) minmax(0, 1.25fr); gap: 16px; min-height: 0; flex: 1; }
+    .admin-users, .admin-details { min-width: 0; padding: 14px; border: 1px solid #252c35; border-radius: 16px; background: #11151b; }
+    .admin-users { overflow: auto; }
+    .admin-section-title { margin: 0 0 12px; color: #8e99a8; font-size: .72rem; letter-spacing: .09em; text-transform: uppercase; }
+    #admin-user-list { display: grid; gap: 6px; }
+    .admin-user-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; color: #f3f5f7; text-align: left; border: 1px solid transparent; border-radius: 11px; background: transparent; }
+    .admin-user-row:hover, .admin-user-row.selected { border-color: #252c35; background: #171c24; }
+    .admin-online-dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: #4ade80; box-shadow: 0 0 10px #4ade8044; }
+    .admin-online-dot.offline { background: #657080; box-shadow: none; }
+    .admin-user-identity { display: grid; min-width: 0; flex: 1; }
+    .admin-user-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .86rem; }
+    .admin-user-role { color: #8e99a8; font-size: .72rem; }
+    .admin-detail-heading { margin: 0; overflow-wrap: anywhere; font-size: 1.1rem; }
+    .admin-detail-presence { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: #8e99a8; font-size: .8rem; }
+    .admin-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 18px; }
+    .admin-metric { padding: 12px; border: 1px solid #252c35; border-radius: 11px; background: #0a0c0f; }
+    .admin-metric span { display: block; color: #8e99a8; font-size: .72rem; }
+    .admin-metric strong { display: block; margin-top: 3px; font-size: 1.1rem; }
+    .admin-meta { display: grid; gap: 5px; margin-top: 14px; color: #8e99a8; font-size: .78rem; }
+    .admin-permissions { display: grid; gap: 8px; margin-top: 20px; }
+    .admin-permissions label { color: #c6ced8; font-size: .8rem; }
+    .admin-permissions select { width: 100%; }
+    .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .admin-action { min-height: 40px; padding: 8px 13px; border: 1px solid #35404b; border-radius: 10px; background: #171c24; color: #e6edf5; }
+    .admin-action:hover { background: #222b35; }
+    .admin-action.danger { color: #ffaaaa; border-color: #59343a; }
+    .admin-action:disabled { opacity: .45; }
+    .admin-delete-button { min-height: 40px; margin-top: 12px; padding: 8px 13px; color: #ffaaaa; border: 1px solid #59343a; border-radius: 10px; background: #211519; }
+    .admin-delete-button:hover { background: #352025; }
+    .admin-delete-button:disabled { opacity: .45; cursor: not-allowed; }
+    .admin-empty { color: #8e99a8; font-size: .9rem; }
+    .app-layout.admin-open .topbar,
+    .app-layout.admin-open #mobile-stats,
+    .app-layout.admin-open #mobile-details,
+    .app-layout.admin-open #messages,
+    .app-layout.admin-open .composer-wrap { display: none !important; }
+    .app-layout.admin-open #admin-page { display: flex; }
+    .app-layout.settings-open .topbar,
+    .app-layout.settings-open #mobile-stats,
+    .app-layout.settings-open #mobile-details,
+    .app-layout.settings-open #messages,
+    .app-layout.settings-open .composer-wrap { display: none !important; }
+    .app-layout.settings-open #settings-page { display: flex; }
+
     @media (max-width: 1120px) {
       :root { --right-width: 270px; }
       .right-panel { padding: 14px 10px; }
@@ -162,12 +316,6 @@
       .app-layout, .app-layout.sidebar-collapsed { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
       .app-layout.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
       .right-panel { display: none; }
-      #mobile-stats { display: flex; align-items: center; gap: 7px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-      #mobile-details { display: block; padding: 5px 11px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
-      #mobile-details summary { cursor: pointer; }
-      .mobile-stat { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); text-align: center; }
-      .mobile-stat span { display: block; color: var(--muted); font-size: .64rem; letter-spacing: .07em; }
-      .mobile-stat strong { font-size: .86rem; }
     }
     @media (max-width: 680px) {
       .app-layout, .app-layout.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
@@ -184,8 +332,7 @@
       .model-picker label { display: none; }
       .topbar select { width: min(42vw, 200px); max-width: 42vw; padding: 8px 22px 8px 8px; font-size: .77rem; }
       #mobile-stats { padding: 6px 8px; gap: 5px; }
-      #mobile-details { padding: 5px 9px; }
-      .mobile-stat { padding: 4px 3px; }
+      .mobile-stat { padding: 5px 7px; }
       #messages { padding: 18px 12px; }
       .message { margin-bottom: 14px; padding: 12px 13px; font-size: .94rem; }
       .message.assistant { padding-left: 2px; padding-right: 2px; }
@@ -197,8 +344,20 @@
       #chat-form { min-height: 54px; gap: 5px; padding-left: 13px; border-radius: 17px; }
       #message { min-height: 40px; max-height: 130px; padding: 9px 0; font-size: .92rem; }
       .send-button { width: 40px; height: 40px; min-width: 40px; }
+      .generated-image-card img { max-height: 55vh; }
       #auth-overlay { position: fixed; padding: 14px; }
-      #auth-card { padding: 22px 19px; }
+      #auth-card { padding: 24px 19px; }
+    }
+    @media (max-width: 700px) {
+      .admin-content { grid-template-columns: minmax(0, 1fr); }
+      .admin-users { max-height: 36dvh; }
+      .admin-details { min-height: 220px; }
+      .admin-page { padding: 12px 10px max(16px, env(safe-area-inset-bottom)); }
+      .admin-header { gap: 8px; }
+      .settings-grid { grid-template-columns: minmax(0, 1fr); }
+      .server-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .server-monitor { padding: 12px; }
+      #server-history { height: 112px; }
     }
   </style>
 </head>
@@ -206,7 +365,10 @@
   <div class="app-layout">
     <aside class="sidebar">
       <div class="sidebar-top">
-        <div class="brand"><span class="brand-dot"></span><span>JARVIS</span></div>
+        <div class="brand">
+          <img class="brand-icon" src="/assets/jarvis-icon.jpg" alt="">
+          <span>JARVIS</span>
+        </div>
         <button id="sidebar-close" class="icon-button" type="button" aria-label="Fermer les conversations" title="Fermer">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
         </button>
@@ -215,6 +377,14 @@
       <nav id="conversation-list" aria-label="Conversations"></nav>
       <footer class="sidebar-footer">
         <span id="user-email"></span>
+        <button id="admin-button" class="plain-button admin-button hidden" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M20 8v6m3-3h-6"/></svg>
+          <span>Administration</span>
+        </button>
+        <button id="settings-button" class="plain-button settings-button" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4L7.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1 0 2Z"/></svg>
+          <span>Paramètres IA</span>
+        </button>
         <button id="logout" class="plain-button" type="button">Déconnexion</button>
       </footer>
     </aside>
@@ -225,7 +395,10 @@
           <button id="sidebar-toggle" class="icon-button" type="button" aria-label="Afficher ou masquer les conversations" title="Afficher ou masquer les conversations">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
           </button>
-          <strong id="conversation-title">JARVIS</strong>
+          <div class="conversation-heading-meta">
+            <strong id="conversation-title">JARVIS</strong>
+            <div id="connection-state" class="connection-state"><span class="status-dot offline"></span><span id="connection-label">Connexion Ollama…</span></div>
+          </div>
         </div>
         <div class="model-picker">
           <label for="model">Modèle</label>
@@ -254,17 +427,117 @@
         </div>
       </details>
       <section id="messages" aria-live="polite"></section>
-      <div class="composer-wrap">
+      <div id="composer-wrap" class="composer-wrap">
         <div id="error" role="alert"></div>
         <form id="chat-form">
+          <button id="attach-image" class="icon-button" type="button" aria-label="Joindre une image" title="Joindre une image">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+          </button>
+          <input id="image-input" class="hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple>
           <textarea id="message" rows="1" placeholder="Écrire un message…" aria-label="Message"></textarea>
           <button id="send" class="send-button" type="submit" aria-label="Envoyer le message" title="Envoyer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
           </button>
         </form>
+        <div id="attachment-preview" aria-live="polite"></div>
       </div>
+      <section id="admin-page" class="admin-page hidden" aria-label="Administration des comptes">
+        <header class="admin-header">
+          <button id="close-admin" class="icon-button" type="button" aria-label="Retour au chat" title="Retour au chat">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div>
+            <h1>Comptes</h1>
+            <p>Utilisateurs, activité et permissions</p>
+          </div>
+          <button id="refresh-admin" class="icon-button" type="button" aria-label="Actualiser les comptes" title="Actualiser">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2"/></svg>
+          </button>
+        </header>
+        <div id="admin-error" role="alert"></div>
+        <section class="server-monitor" aria-label="État du serveur Jarvis">
+          <div class="server-monitor-head">
+            <div>
+              <h2>Serveur · PC JARVIS</h2>
+              <p id="server-identity">Récupération des informations…</p>
+            </div>
+            <div id="server-live" class="server-live">Connexion</div>
+          </div>
+          <div class="server-metric-grid">
+            <div class="server-metric-card"><span>Processeur</span><strong id="server-cpu">—</strong><small id="server-cpu-detail">—</small></div>
+            <div class="server-metric-card"><span>Mémoire vive</span><strong id="server-ram">—</strong><small id="server-ram-detail">—</small></div>
+            <div class="server-metric-card"><span>Carte graphique</span><strong id="server-gpu">—</strong><small id="server-gpu-detail">—</small></div>
+            <div class="server-metric-card"><span>VRAM</span><strong id="server-vram">—</strong><small id="server-vram-detail">—</small></div>
+            <div class="server-metric-card"><span>Température GPU</span><strong id="server-temperature">—</strong><small>Mesure du pilote NVIDIA</small></div>
+            <div class="server-metric-card"><span>Stockage système</span><strong id="server-disk">—</strong><small id="server-disk-detail">—</small></div>
+            <div class="server-metric-card"><span>Disponibilité</span><strong id="server-uptime">—</strong><small id="server-cores">—</small></div>
+            <div class="server-metric-card"><span>Latence web</span><strong id="server-latency">—</strong><small>Aller-retour navigateur ↔ serveur</small></div>
+          </div>
+          <div class="server-chart-card">
+            <div class="server-chart-head">
+              <h3>CHARGE DU SERVEUR · DERNIÈRES MINUTES</h3>
+              <span id="server-ping">Actualisation toutes les 5 s</span>
+            </div>
+            <canvas id="server-history" aria-label="Historique CPU, RAM et GPU"></canvas>
+            <div class="server-chart-legend">
+              <span style="--legend-color:#75c8ff">CPU</span>
+              <span style="--legend-color:#b69cff">RAM</span>
+              <span style="--legend-color:#73e0ac">GPU</span>
+            </div>
+          </div>
+        </section>
+        <div class="admin-content">
+          <section class="admin-users" aria-label="Liste des comptes">
+            <h2 class="admin-section-title">Comptes JARVIS <span id="admin-user-count"></span></h2>
+            <nav id="admin-user-list"></nav>
+          </section>
+          <section id="admin-user-details" class="admin-details" aria-live="polite">
+            <p class="admin-empty">Sélectionne un compte pour voir son activité et gérer ses permissions.</p>
+          </section>
+        </div>
+      </section>
+      <section id="settings-page" class="admin-page hidden" aria-label="Paramètres IA">
+        <header class="admin-header">
+          <button id="close-settings" class="icon-button" type="button" aria-label="Retour au chat" title="Retour au chat">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div>
+            <h1>Paramètres IA</h1>
+            <p>Routage des modèles, ComfyUI et génération GPU</p>
+          </div>
+        </header>
+        <div id="settings-error" role="alert"></div>
+        <div class="settings-grid">
+          <section class="settings-card">
+            <h2>Spécialistes Ollama</h2>
+            <p class="settings-description">En mode automatique, JARVIS choisit le modèle selon la demande. Le sélecteur du chat permet de forcer n’importe quel modèle installé.</p>
+            <div id="specialist-settings" class="settings-fields"></div>
+            <button id="save-specialists" class="plain-button settings-save" type="button">Enregistrer les modèles</button>
+          </section>
+          <section class="settings-card">
+            <h2>Génération d’images</h2>
+            <p class="settings-description">Stable Diffusion 1.5 via ComfyUI. L’API vérifie NVIDIA/CUDA et refuse le calcul de diffusion sur CPU.</p>
+            <div id="comfy-status" class="settings-status">Vérification de ComfyUI…</div>
+            <div class="settings-fields">
+              <label for="image-checkpoint">Checkpoint ComfyUI<input id="image-checkpoint" type="text" list="checkpoint-options" placeholder="modèle SD 1.5 (.safetensors)"></label>
+              <datalist id="checkpoint-options"></datalist>
+              <label for="workflow-path">Workflow API JSON (facultatif)<input id="workflow-path" type="text" placeholder="Chemin local du workflow"></label>
+              <div class="settings-inline">
+                <label for="image-width">Largeur<input id="image-width" type="number" min="256" max="1024" step="64"></label>
+                <label for="image-height">Hauteur<input id="image-height" type="number" min="256" max="1024" step="64"></label>
+                <label for="image-steps">Étapes<input id="image-steps" type="number" min="1" max="50"></label>
+              </div>
+            </div>
+            <button id="save-image-settings" class="plain-button settings-save" type="button">Enregistrer la génération</button>
+          </section>
+        </div>
+      </section>
       <section id="auth-overlay" class="hidden" aria-label="Connexion">
         <div id="auth-card">
+          <div class="brand" style="margin-bottom: 22px">
+            <img class="brand-icon" src="/assets/jarvis-icon.jpg" alt="">
+            <span>JARVIS</span>
+          </div>
           <h1 id="auth-title">Bon retour</h1>
           <p id="auth-description">Connectez-vous pour accéder à vos conversations.</p>
           <form id="auth-form">
@@ -279,6 +552,7 @@
             <div id="auth-error" role="alert"></div>
             <button id="auth-submit" type="submit">Se connecter</button>
           </form>
+          <button id="auth-mode-toggle" type="button" class="hidden">Créer un compte</button>
         </div>
       </section>
     </main>
@@ -287,7 +561,6 @@
       <section class="info-card">
         <h2 class="info-title">MODÈLE</h2>
         <div id="current-model" class="model-name">—</div>
-        <div id="connection-state" class="connection-state"><span class="status-dot offline"></span>Connexion Ollama…</div>
       </section>
       <section class="info-card">
         <h2 class="info-title">SYSTÈME</h2>
@@ -327,7 +600,18 @@
       renameDraft: "",
       sending: false,
       registering: false,
+      setupRequired: false,
+      currentRole: null,
+      currentUserId: null,
+      adminUsers: [],
+      selectedAdminUserId: null,
+      adminRefreshTimer: null,
+      serverRefreshTimer: null,
+      serverSamples: [],
       statsTimer: null,
+      activeRequest: null,
+      attachedImages: [],
+      activeGenerationId: null,
     };
     const $ = (id) => document.getElementById(id);
 
@@ -342,8 +626,81 @@
     }
 
     function showAuth(setupRequired) {
-      $("auth-overlay").classList.remove("hidden");
-      setAuthMode(setupRequired);
+      const layout = document.querySelector(".app-layout");
+      const overlay = $("auth-overlay");
+      state.setupRequired = Boolean(setupRequired);
+      layout.classList.add("logged-out");
+      overlay.classList.remove("hidden");
+      try {
+        clearPrivateView();
+      } finally {
+        layout.classList.add("logged-out");
+        layout.classList.remove("admin-open");
+        overlay.classList.remove("hidden");
+        setAuthMode(setupRequired);
+      }
+    }
+
+    function clearPrivateView() {
+      stopStats();
+      if (state.activeRequest) state.activeRequest.abort();
+      state.activeRequest = null;
+      state.sending = false;
+      if (state.adminRefreshTimer !== null) {
+        window.clearInterval(state.adminRefreshTimer);
+        state.adminRefreshTimer = null;
+      }
+      if (state.serverRefreshTimer !== null) {
+        window.clearInterval(state.serverRefreshTimer);
+        state.serverRefreshTimer = null;
+      }
+      state.serverSamples = [];
+      state.conversations = [];
+      state.activeId = null;
+      state.renamingId = null;
+      state.renameDraft = "";
+      state.adminUsers = [];
+      state.selectedAdminUserId = null;
+      state.currentRole = null;
+      state.currentUserId = null;
+      state.activeGenerationId = null;
+      for (const image of state.attachedImages) URL.revokeObjectURL(image.preview);
+      state.attachedImages = [];
+      const layout = document.querySelector(".app-layout");
+      layout.classList.remove("admin-open", "settings-open");
+      layout.classList.add("logged-out");
+      closeConversationDrawer();
+      $("admin-page").classList.add("hidden");
+      $("settings-page").classList.add("hidden");
+      $("admin-button").classList.add("hidden");
+      $("admin-user-list").replaceChildren();
+      $("admin-user-details").replaceChildren();
+      $("admin-error").textContent = "";
+      $("admin-user-count").textContent = "";
+      $("conversation-list").replaceChildren();
+      $("conversation-count").textContent = "";
+      $("messages").replaceChildren();
+      $("messages").classList.remove("hidden");
+      $("conversation-title").textContent = "JARVIS";
+      $("user-email").textContent = "";
+      $("auth-error").textContent = "";
+      $("email").value = "";
+      $("password").value = "";
+      $("confirm-password").value = "";
+      $("message").value = "";
+      $("image-input").value = "";
+      $("attachment-preview").replaceChildren();
+      $("error").textContent = "";
+      $("error").classList.remove("hidden");
+      $("composer-wrap").classList.remove("hidden");
+      $("mobile-stats").classList.remove("hidden");
+      $("mobile-details").classList.remove("hidden");
+      $("send").disabled = false;
+      $("model").replaceChildren();
+      $("current-model").textContent = "—";
+      $("mobile-cpu").textContent = "—";
+      $("mobile-ram").textContent = "—";
+      $("mobile-gpu").textContent = "—";
     }
 
     function setAuthMode(registering) {
@@ -356,6 +713,10 @@
       $("confirm-password").required = registering;
       $("password").autocomplete = registering ? "new-password" : "current-password";
       $("auth-submit").textContent = registering ? "Créer le compte" : "Se connecter";
+      $("auth-mode-toggle").classList.toggle("hidden", state.setupRequired);
+      $("auth-mode-toggle").textContent = registering
+        ? "Vous avez déjà un compte ? Se connecter"
+        : "Créer un compte";
       $("auth-error").textContent = "";
     }
 
@@ -669,13 +1030,93 @@
       }
     }
 
-    function addMessage(role, content) {
+    function addMessage(role, content, metadata = {}) {
       const item = document.createElement("article");
       item.className = `message ${role}`;
       renderMarkdown(item, content);
+      for (const image of metadata.images || []) {
+        if (!image?.mime_type || !image?.data) continue;
+        const preview = document.createElement("img");
+        preview.className = "message-image";
+        preview.alt = "Image jointe";
+        preview.src = `data:${image.mime_type};base64,${image.data}`;
+        item.append(preview);
+      }
+      if (metadata.generated_image_id) {
+        renderGeneratedImage(item, {
+          url: `/api/generated-images/${encodeURIComponent(metadata.generated_image_id)}`,
+          prompt: metadata.prompt || content,
+          model: metadata.model || "Stable Diffusion 1.5 · ComfyUI",
+          elapsed_seconds: metadata.elapsed_seconds,
+        });
+      }
       $("messages").append(item);
       $("messages").scrollTop = $("messages").scrollHeight;
       return item;
+    }
+
+    function renderGeneratedImage(container, image) {
+      const card = document.createElement("div");
+      card.className = "generated-image-card";
+      const link = document.createElement("a");
+      link.href = image.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.setAttribute("aria-label", "Ouvrir l’image en grand format");
+      const preview = document.createElement("img");
+      preview.src = image.url;
+      preview.alt = image.prompt || "Image générée par JARVIS";
+      link.append(preview);
+      const metadata = document.createElement("div");
+      metadata.className = "generated-image-meta";
+      const model = document.createElement("span");
+      model.textContent = `${image.model || "ComfyUI"} · ${Number(image.elapsed_seconds || 0).toFixed(1)} s`;
+      const download = document.createElement("a");
+      download.href = image.url;
+      download.download = "jarvis-image.png";
+      download.textContent = "Télécharger";
+      metadata.append(model, download);
+      card.append(link, metadata);
+      container.append(card);
+    }
+
+    function renderAttachmentPreview() {
+      const preview = $("attachment-preview");
+      preview.replaceChildren();
+      state.attachedImages.forEach((image, index) => {
+        const chip = document.createElement("div");
+        chip.className = "attachment-chip";
+        const thumbnail = document.createElement("img");
+        thumbnail.src = image.preview;
+        thumbnail.alt = "";
+        const name = document.createElement("span");
+        name.textContent = image.file.name;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "attachment-remove";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", `Retirer ${image.file.name}`);
+        remove.addEventListener("click", () => {
+          URL.revokeObjectURL(image.preview);
+          state.attachedImages.splice(index, 1);
+          renderAttachmentPreview();
+        });
+        chip.append(thumbnail, name, remove);
+        preview.append(chip);
+      });
+    }
+
+    function encodeImage(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error(`Impossible de lire ${file.name}.`));
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const data = result.slice(result.indexOf(",") + 1);
+          resolve({ mime_type: file.type, data });
+        };
+        reader.readAsDataURL(file);
+      });
     }
 
     function addThinkingMessage() {
@@ -709,14 +1150,17 @@
 
     async function loadModels() {
       const data = await api("/api/models");
-      $("model").replaceChildren(...data.models.map((name) => {
+      const automatic = document.createElement("option");
+      automatic.value = "auto";
+      automatic.textContent = "Automatique · JARVIS choisit";
+      $("model").replaceChildren(automatic, ...data.models.map((name) => {
         const option = document.createElement("option");
         option.value = name;
         option.textContent = name;
         return option;
       }));
       $("model").value = data.current;
-      $("current-model").textContent = data.current;
+      $("current-model").textContent = data.current === "auto" ? "Routage automatique" : data.current;
       const settings = await api("/api/ai-settings");
       $("model-temperature").textContent = settings.temperature ?? "—";
       $("mobile-model-temperature").textContent = settings.temperature ?? "—";
@@ -734,7 +1178,15 @@
       state.activeId = id;
       $("conversation-title").textContent = data.title || "JARVIS";
       $("messages").replaceChildren();
-      for (const message of data.messages || []) addMessage(message.role, message.content);
+      for (const message of data.messages || []) {
+        let metadata = {};
+        try {
+          metadata = JSON.parse(message.metadata_json || "{}");
+        } catch {
+          metadata = {};
+        }
+        addMessage(message.role, message.content, metadata);
+      }
       renderConversations();
       closeConversationDrawer();
     }
@@ -920,7 +1372,13 @@
       state.statsTimer = null;
     }
 
-    async function startChat(email) {
+    async function startChat(email, role, userId) {
+      const layout = document.querySelector(".app-layout");
+      layout.classList.remove("logged-out", "admin-open", "settings-open");
+      $("admin-page").classList.add("hidden");
+      state.currentRole = role || "user";
+      state.currentUserId = userId;
+      $("admin-button").classList.toggle("hidden", state.currentRole !== "admin");
       $("auth-overlay").classList.add("hidden");
       $("user-email").textContent = email || "";
       try {
@@ -930,12 +1388,411 @@
         stopStats();
         state.statsTimer = window.setInterval(refreshStats, 2500);
       } catch (error) {
-        $("auth-overlay").classList.remove("hidden");
+        showAuth(false);
         $("auth-error").textContent = error.message;
       }
     }
 
-    async function consumeStream(response, onChunk) {
+    function formatAdminDate(value) {
+      if (!value) return "Jamais";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? value : date.toLocaleString("fr-FR");
+    }
+
+    function renderAdminUsers() {
+      const list = $("admin-user-list");
+      list.replaceChildren();
+      $("admin-user-count").textContent = `${state.adminUsers.length}`;
+      for (const user of state.adminUsers) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `admin-user-row${user.id === state.selectedAdminUserId ? " selected" : ""}`;
+        button.setAttribute("aria-pressed", String(user.id === state.selectedAdminUserId));
+        const presence = document.createElement("span");
+        presence.className = `admin-online-dot${user.is_online ? "" : " offline"}`;
+        presence.setAttribute("aria-label", user.is_online ? "En ligne" : "Hors ligne");
+        const identity = document.createElement("span");
+        identity.className = "admin-user-identity";
+        const email = document.createElement("span");
+        email.className = "admin-user-email";
+        email.textContent = user.email;
+        const role = document.createElement("span");
+        role.className = "admin-user-role";
+        role.textContent = user.role === "admin" ? "Administrateur" : "Utilisateur";
+        identity.append(email, role);
+        button.append(presence, identity);
+        button.addEventListener("click", () => {
+          state.selectedAdminUserId = user.id;
+          renderAdminUsers();
+          renderAdminDetails();
+        });
+        list.append(button);
+      }
+    }
+
+    function renderAdminDetails() {
+      const details = $("admin-user-details");
+      details.replaceChildren();
+      const user = state.adminUsers.find((item) => item.id === state.selectedAdminUserId);
+      if (!user) {
+        const empty = document.createElement("p");
+        empty.className = "admin-empty";
+        empty.textContent = "Sélectionne un compte pour voir son activité et gérer ses permissions.";
+        details.append(empty);
+        return;
+      }
+
+      const heading = document.createElement("h2");
+      heading.className = "admin-detail-heading";
+      heading.textContent = user.email;
+      const presence = document.createElement("div");
+      presence.className = "admin-detail-presence";
+      const dot = document.createElement("span");
+      dot.className = `admin-online-dot${user.is_online ? "" : " offline"}`;
+      const onlineText = document.createElement("span");
+      onlineText.textContent = user.is_online ? "En ligne" : "Hors ligne";
+      presence.append(dot, onlineText);
+
+      const metrics = document.createElement("div");
+      metrics.className = "admin-metrics";
+      for (const [label, value] of [
+        ["Messages échangés", user.message_count],
+        ["Conversations", user.conversation_count],
+      ]) {
+        const metric = document.createElement("div");
+        metric.className = "admin-metric";
+        const title = document.createElement("span");
+        title.textContent = label;
+        const count = document.createElement("strong");
+        count.textContent = String(value);
+        metric.append(title, count);
+        metrics.append(metric);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "admin-meta";
+      for (const [label, value] of [
+        ["Compte créé", formatAdminDate(user.created_at)],
+        ["Dernière activité", formatAdminDate(user.last_seen)],
+      ]) {
+        const row = document.createElement("div");
+        row.textContent = `${label} : ${value}`;
+        meta.append(row);
+      }
+
+      const permissions = document.createElement("div");
+      permissions.className = "admin-permissions";
+      const label = document.createElement("label");
+      label.textContent = "Permissions du compte";
+      label.htmlFor = "admin-role-select";
+      const select = document.createElement("select");
+      select.id = "admin-role-select";
+      for (const [value, text] of [["user", "Utilisateur"], ["admin", "Administrateur"]]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        select.append(option);
+      }
+      select.value = user.role;
+      select.disabled = user.id === state.currentUserId;
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "plain-button";
+      save.textContent = "Enregistrer les permissions";
+      save.disabled = select.disabled;
+      save.addEventListener("click", async () => {
+        save.disabled = true;
+        try {
+          await api(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ role: select.value }),
+          });
+          await loadAdminUsers(user.id);
+        } catch (error) {
+          $("admin-error").textContent = error.message;
+        } finally {
+          save.disabled = select.disabled;
+        }
+      });
+      permissions.append(label, select, save);
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "admin-delete-button";
+      remove.textContent = "Supprimer ce compte";
+      remove.disabled = user.id === state.currentUserId;
+      remove.addEventListener("click", async () => {
+        if (remove.dataset.confirm !== "true") {
+          remove.dataset.confirm = "true";
+          remove.textContent = "Confirmer la suppression";
+          return;
+        }
+        remove.disabled = true;
+        try {
+          await api(`/api/admin/users/${encodeURIComponent(user.id)}`, { method: "DELETE" });
+          state.selectedAdminUserId = null;
+          await loadAdminUsers();
+        } catch (error) {
+          $("admin-error").textContent = error.message;
+          remove.disabled = false;
+        }
+      });
+      permissions.append(remove);
+      details.append(heading, presence, metrics, meta, permissions);
+    }
+
+    async function loadAdminUsers(selectedId = state.selectedAdminUserId) {
+      const result = await api("/api/admin/users");
+      state.adminUsers = result.users;
+      state.selectedAdminUserId = state.adminUsers.some((user) => user.id === selectedId)
+        ? selectedId
+        : state.adminUsers[0]?.id ?? null;
+      $("admin-error").textContent = "";
+      renderAdminUsers();
+      renderAdminDetails();
+    }
+
+    function formatUptime(seconds) {
+      const value = Math.max(0, Math.floor(Number(seconds) || 0));
+      const days = Math.floor(value / 86400);
+      const hours = Math.floor((value % 86400) / 3600);
+      const minutes = Math.floor((value % 3600) / 60);
+      return days ? `${days} j ${hours} h`
+        : hours ? `${hours} h ${minutes} min` : `${minutes} min`;
+    }
+
+    function drawServerHistory() {
+      const canvas = $("server-history");
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.round(rect.width * ratio);
+      canvas.height = Math.round(rect.height * ratio);
+      const context = canvas.getContext("2d");
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.clearRect(0, 0, rect.width, rect.height);
+      const left = 25;
+      const right = rect.width - 6;
+      const top = 7;
+      const bottom = rect.height - 8;
+      context.font = "10px system-ui, sans-serif";
+      context.textAlign = "right";
+      context.textBaseline = "middle";
+      for (const tick of [0, 25, 50, 75, 100]) {
+        const y = bottom - (tick / 100) * (bottom - top);
+        context.strokeStyle = "#252c35";
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.stroke();
+        context.fillStyle = "#8491a0";
+        context.fillText(String(tick), left - 6, y);
+      }
+      if (!state.serverSamples.length) return;
+      for (const [key, color] of [
+        ["cpu", "#75c8ff"],
+        ["ram", "#b69cff"],
+        ["gpu", "#73e0ac"],
+      ]) {
+        context.beginPath();
+        context.strokeStyle = color;
+        context.lineWidth = 2;
+        context.lineJoin = "round";
+        let started = false;
+        state.serverSamples.forEach((sample, index) => {
+          const value = sample[key];
+          if (!Number.isFinite(value)) {
+            started = false;
+            return;
+          }
+          const x = state.serverSamples.length === 1
+            ? right
+            : left + index / (state.serverSamples.length - 1) * (right - left);
+          const y = bottom - Math.max(0, Math.min(100, value)) / 100 * (bottom - top);
+          if (!started) {
+            context.moveTo(x, y);
+            started = true;
+          } else {
+            context.lineTo(x, y);
+          }
+        });
+        context.stroke();
+      }
+    }
+
+    async function loadServerMetrics() {
+      if (state.currentRole !== "admin") return;
+      const started = performance.now();
+      const result = await api("/api/admin/server/metrics");
+      const latency = performance.now() - started;
+      const metrics = result.metrics;
+      const value = (number, suffix = "") => {
+        const numeric = Number(number);
+        return Number.isFinite(numeric)
+          ? `${numeric.toFixed(numeric % 1 ? 1 : 0)}${suffix}` : "N/D";
+      };
+      $("server-identity").textContent =
+        `${metrics.hostname} · ${metrics.operating_system} · ${metrics.cpu_logical_cores} threads`;
+      $("server-cpu").textContent = value(metrics.cpu_percent, "%");
+      $("server-cpu-detail").textContent = `${metrics.cpu_logical_cores} cœurs logiques`;
+      $("server-ram").textContent =
+        `${value(metrics.ram_used_gb)} / ${value(metrics.ram_total_gb)} Gio`;
+      $("server-ram-detail").textContent = `${value(metrics.ram_percent, "%")} utilisés`;
+      $("server-gpu").textContent = metrics.gpu_name || "Non détectée";
+      $("server-gpu-detail").textContent = metrics.gpu_percent == null
+        ? "Charge non disponible" : `${value(metrics.gpu_percent, "%")} d’utilisation`;
+      $("server-vram").textContent = metrics.vram_used_gb == null
+        ? "N/D" : `${value(metrics.vram_used_gb)} / ${value(metrics.vram_total_gb)} Gio`;
+      $("server-vram-detail").textContent = metrics.vram_used_gb == null
+        ? "Télémétrie NVIDIA indisponible"
+        : `${value(metrics.vram_total_gb - metrics.vram_used_gb)} Gio libres`;
+      $("server-temperature").textContent = metrics.gpu_temperature_c == null
+        ? "N/D" : `${value(metrics.gpu_temperature_c)} °C`;
+      $("server-disk").textContent =
+        `${value(metrics.disk_used_gb)} / ${value(metrics.disk_total_gb)} Gio`;
+      $("server-disk-detail").textContent = `${value(metrics.disk_percent, "%")} utilisés`;
+      $("server-uptime").textContent = formatUptime(metrics.uptime_seconds);
+      $("server-cores").textContent = `Processus JARVIS · ${metrics.cpu_logical_cores} threads`;
+      $("server-latency").textContent = `${Math.round(latency)} ms`;
+      $("server-ping").textContent =
+        `Réponse API ${Math.round(latency)} ms · ${new Date(result.sampled_at).toLocaleTimeString()}`;
+      $("server-live").textContent = "En ligne";
+      $("server-live").classList.remove("offline");
+      state.serverSamples.push({
+        cpu: Number(metrics.cpu_percent),
+        ram: Number(metrics.ram_percent),
+        gpu: metrics.gpu_percent == null ? null : Number(metrics.gpu_percent),
+      });
+      if (state.serverSamples.length > 60) state.serverSamples.shift();
+      drawServerHistory();
+    }
+
+    async function openSettings() {
+      if (document.querySelector(".app-layout").classList.contains("admin-open")) closeAdmin();
+      const layout = document.querySelector(".app-layout");
+      layout.classList.add("settings-open");
+      $("settings-page").classList.remove("hidden");
+      $("settings-error").textContent = "";
+      try {
+        const [ai, image] = await Promise.all([
+          api("/api/ai-settings"),
+          api("/api/image-settings"),
+        ]);
+        const specialistList = $("specialist-settings");
+        specialistList.replaceChildren();
+        const labels = {
+          general: "Texte / conversation",
+          code: "Programmation",
+          vision: "Compréhension d’images",
+        };
+        for (const [specialist, labelText] of Object.entries(labels)) {
+          const label = document.createElement("label");
+          label.textContent = labelText;
+          const select = document.createElement("select");
+          select.dataset.specialist = specialist;
+          for (const model of ai.available_models) {
+            const option = document.createElement("option");
+            option.value = model;
+            option.textContent = model;
+            select.append(option);
+          }
+          select.value = ai.specialists[specialist];
+          select.disabled = state.currentRole !== "admin";
+          label.append(select);
+          specialistList.append(label);
+        }
+        $("save-specialists").disabled = state.currentRole !== "admin";
+        $("image-checkpoint").value = image.image_checkpoint || "";
+        $("checkpoint-options").replaceChildren(...image.checkpoints.map((checkpoint) => {
+          const option = document.createElement("option");
+          option.value = checkpoint;
+          return option;
+        }));
+        $("workflow-path").value = image.comfyui_workflow || "";
+        $("image-width").value = image.image_width;
+        $("image-height").value = image.image_height;
+        $("image-steps").value = image.image_steps;
+        for (const id of ["image-checkpoint", "workflow-path", "image-width", "image-height", "image-steps"]) {
+          $(id).disabled = state.currentRole !== "admin";
+        }
+        $("save-image-settings").disabled = state.currentRole !== "admin";
+        const status = $("comfy-status");
+        status.classList.toggle("online", image.comfyui.available);
+        const device = image.comfyui.device || image.comfyui.error || "Aucun périphérique détecté";
+        const freeVram = Number(image.comfyui.vram_free);
+        const vramText = Number.isFinite(freeVram) && freeVram > 0
+          ? ` · VRAM libre ${ (freeVram / 1024 ** 3).toFixed(1) } Gio`
+          : "";
+        const metrics = image.generation_metrics;
+        const generationText = metrics.last_generation_seconds === null
+          ? "Aucune génération mesurée"
+          : `Dernière image ${metrics.last_generation_seconds} s · ${metrics.generations_last_hour}/h · ${metrics.images_per_minute} image/min`;
+        const checkpointError = image.checkpoint_error ? ` · ${image.checkpoint_error}` : "";
+        status.textContent = `${image.comfyui.available ? "Connecté" : "Indisponible"} · ${image.comfyui_url} · ${device}${vramText} · ${image.workflow_configured ? "Workflow configuré" : "Checkpoint ou workflow requis"}${checkpointError} · ${image.ram_available_gb} Gio RAM libre · ${generationText}`;
+      } catch (error) {
+        $("settings-error").textContent = error.message;
+      }
+    }
+
+    function closeSettings() {
+      document.querySelector(".app-layout").classList.remove("settings-open");
+      $("settings-page").classList.add("hidden");
+      $("messages").classList.remove("hidden");
+      $("mobile-stats").classList.remove("hidden");
+      $("mobile-details").classList.remove("hidden");
+      $("error").classList.remove("hidden");
+      $("composer-wrap").classList.remove("hidden");
+    }
+
+    async function openAdmin() {
+      if (state.currentRole !== "admin") return;
+      closeSettings();
+      const layout = document.querySelector(".app-layout");
+      layout.classList.add("admin-open");
+      $("admin-page").classList.remove("hidden");
+      $("messages").classList.add("hidden");
+      $("mobile-stats").classList.add("hidden");
+      $("mobile-details").classList.add("hidden");
+      $("error").classList.add("hidden");
+      $("composer-wrap").classList.add("hidden");
+      try {
+        state.serverSamples = [];
+        await Promise.all([loadAdminUsers(), loadServerMetrics()]);
+        if (state.adminRefreshTimer !== null) window.clearInterval(state.adminRefreshTimer);
+        if (state.serverRefreshTimer !== null) window.clearInterval(state.serverRefreshTimer);
+        state.adminRefreshTimer = window.setInterval(() => {
+          loadAdminUsers().catch((error) => { $("admin-error").textContent = error.message; });
+        }, 15000);
+        state.serverRefreshTimer = window.setInterval(() => {
+          loadServerMetrics().catch((error) => {
+            $("server-live").textContent = "Indisponible";
+            $("server-live").classList.add("offline");
+            $("admin-error").textContent = error.message;
+          });
+        }, 5000);
+      } catch (error) {
+        $("server-live").textContent = "Indisponible";
+        $("server-live").classList.add("offline");
+        $("admin-error").textContent = error.message;
+      }
+    }
+
+    function closeAdmin() {
+      const layout = document.querySelector(".app-layout");
+      layout.classList.remove("admin-open");
+      $("admin-page").classList.add("hidden");
+      $("messages").classList.remove("hidden");
+      $("mobile-stats").classList.remove("hidden");
+      $("mobile-details").classList.remove("hidden");
+      $("error").classList.remove("hidden");
+      $("composer-wrap").classList.remove("hidden");
+      if (state.adminRefreshTimer !== null) window.clearInterval(state.adminRefreshTimer);
+      state.adminRefreshTimer = null;
+      if (state.serverRefreshTimer !== null) window.clearInterval(state.serverRefreshTimer);
+      state.serverRefreshTimer = null;
+    }
+
+    async function consumeStream(response, onChunk, onEvent = () => {}) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -951,6 +1808,7 @@
           const data = JSON.parse(line.slice(5).trim());
           if (data.type === "chunk") onChunk(data.content);
           if (data.type === "error") throw new Error(data.message);
+          if (data.type !== "chunk" && data.type !== "error") onEvent(data);
         }
       }
     }
@@ -958,6 +1816,7 @@
     $("auth-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       $("auth-error").textContent = "";
+      $("auth-submit").disabled = true;
       const payload = {
         email: $("email").value,
         password: $("password").value,
@@ -966,35 +1825,105 @@
       try {
         if (state.registering) {
           await api("/api/register", { method: "POST", body: JSON.stringify(payload) });
-          setAuthMode(false);
-          $("password").value = "";
-          return;
         }
         const result = await api("/api/login", { method: "POST", body: JSON.stringify(payload) });
         const session = await api("/api/me");
         if (!session.authenticated) {
           throw new Error("Session non conservée. Rechargez la page et réessayez.");
         }
-        await startChat(result.email);
+        await startChat(result.email, session.role, session.id);
       } catch (error) {
         $("auth-error").textContent = error.message;
+      } finally {
+        $("auth-submit").disabled = false;
       }
     });
 
+    $("auth-mode-toggle").addEventListener("click", () => {
+      setAuthMode(!state.registering);
+    });
     $("new-conversation").addEventListener("click", () => createConversation().catch(showError));
     $("sidebar-toggle").addEventListener("click", toggleConversationDrawer);
     $("mobile-conversations-toggle").addEventListener("click", toggleConversationDrawer);
     $("sidebar-close").addEventListener("click", closeConversationDrawer);
     $("drawer-scrim").addEventListener("click", closeConversationDrawer);
     $("logout").addEventListener("click", async () => {
+      const request = api("/api/logout", { method: "POST", body: "{}" });
       try {
-        stopStats();
-        await api("/api/logout", { method: "POST", body: "{}" });
-        state.activeId = null;
         showAuth(false);
+        await request;
+        window.location.replace("/");
       } catch (error) {
-        showError(error);
+        const layout = document.querySelector(".app-layout");
+        layout.classList.add("logged-out");
+        layout.classList.remove("admin-open", "settings-open");
+        $("auth-overlay").classList.remove("hidden");
+        $("auth-error").textContent = `Déconnexion locale effectuée, mais la session serveur n'a pas pu être révoquée : ${error.message}`;
       }
+    });
+    $("admin-button").addEventListener("click", () => openAdmin());
+    $("close-admin").addEventListener("click", closeAdmin);
+    $("settings-button").addEventListener("click", () => openSettings());
+    $("close-settings").addEventListener("click", closeSettings);
+    $("save-specialists").addEventListener("click", async () => {
+      const specialists = Object.fromEntries(
+        Array.from(document.querySelectorAll("#specialist-settings select"))
+          .map((select) => [select.dataset.specialist, select.value]),
+      );
+      try {
+        await api("/api/model-settings", {
+          method: "PUT",
+          body: JSON.stringify({ specialists }),
+        });
+        await openSettings();
+      } catch (error) {
+        $("settings-error").textContent = error.message;
+      }
+    });
+    $("save-image-settings").addEventListener("click", async () => {
+      try {
+        await api("/api/image-settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            image_checkpoint: $("image-checkpoint").value,
+            comfyui_workflow: $("workflow-path").value,
+            image_width: Number($("image-width").value),
+            image_height: Number($("image-height").value),
+            image_steps: Number($("image-steps").value),
+          }),
+        });
+        await openSettings();
+      } catch (error) {
+        $("settings-error").textContent = error.message;
+      }
+    });
+    $("refresh-admin").addEventListener("click", () => {
+      Promise.all([loadAdminUsers(), loadServerMetrics()]).catch((error) => {
+        $("admin-error").textContent = error.message;
+      });
+    });
+    $("attach-image").addEventListener("click", () => $("image-input").click());
+    $("image-input").addEventListener("change", (event) => {
+      const files = Array.from(event.target.files || []);
+      let totalBytes = state.attachedImages.reduce((total, image) => total + image.file.size, 0);
+      for (const file of files) {
+        if (state.attachedImages.length >= 4) {
+          $("error").textContent = "Joignez au maximum quatre images.";
+          break;
+        }
+        if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+          $("error").textContent = "Formats acceptés : JPEG, PNG et WebP.";
+          continue;
+        }
+        totalBytes += file.size;
+        if (totalBytes > 8 * 1024 * 1024) {
+          $("error").textContent = "La taille totale des images ne peut pas dépasser 8 Mo.";
+          break;
+        }
+        state.attachedImages.push({ file, preview: URL.createObjectURL(file) });
+      }
+      event.target.value = "";
+      renderAttachmentPreview();
     });
     $("model").addEventListener("change", async (event) => {
       try {
@@ -1002,14 +1931,17 @@
           method: "PUT",
           body: JSON.stringify({ model: event.target.value }),
         });
-        $("current-model").textContent = event.target.value;
+        $("current-model").textContent = event.target.value === "auto"
+          ? "Routage automatique"
+          : event.target.value;
       } catch (error) {
         showError(error);
       }
     });
     $("chat-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      const message = $("message").value.trim();
+      const message = $("message").value.trim()
+        || (state.attachedImages.length ? "Décris cette image." : "");
       if (!message || state.sending) return;
       state.sending = true;
       $("send").disabled = true;
@@ -1017,15 +1949,23 @@
       $("message").value = "";
       let assistant;
       let receivedText = false;
+      let receivedImage = false;
       let assistantText = "";
+      const controller = new AbortController();
+      state.activeRequest = controller;
       try {
         if (!state.activeId) await createConversation();
-        addMessage("user", message);
+        const images = await Promise.all(state.attachedImages.map(({ file }) => encodeImage(file)));
+        addMessage("user", message, { images });
+        for (const image of state.attachedImages) URL.revokeObjectURL(image.preview);
+        state.attachedImages = [];
+        renderAttachmentPreview();
         assistant = addThinkingMessage();
         const response = await fetch(`/api/conversations/${encodeURIComponent(state.activeId)}/messages`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message, model: $("model").value }),
+          body: JSON.stringify({ message, model: $("model").value, images }),
+          signal: controller.signal,
         });
         if (!response.ok) {
           const error = await response.json().catch(() => ({}));
@@ -1040,20 +1980,73 @@
           assistantText += chunk;
           assistant.textContent = assistantText;
           $("messages").scrollTop = $("messages").scrollHeight;
+        }, (data) => {
+          if (data.type === "status" && data.status === "routing") {
+            $("current-model").textContent = "Analyse de la demande…";
+          } else if (data.type === "specialist") {
+            $("current-model").textContent = `${data.specialist} · ${data.model || "ComfyUI"}`;
+          } else if (data.type === "image_start") {
+            state.activeGenerationId = data.generation_id;
+            assistant.classList.remove("thinking");
+            assistant.replaceChildren();
+            const progressText = document.createElement("div");
+            progressText.className = "generation-progress";
+            progressText.innerHTML = "<span>Préparation du moteur GPU…</span><progress max=\"100\" value=\"0\"></progress>";
+            const cancel = document.createElement("button");
+            cancel.type = "button";
+            cancel.className = "generation-cancel";
+            cancel.textContent = "Annuler";
+            cancel.addEventListener("click", async () => {
+              cancel.disabled = true;
+              try {
+                await api(`/api/image-generations/${encodeURIComponent(data.generation_id)}/cancel`, {
+                  method: "POST",
+                  body: "{}",
+                });
+                progressText.querySelector("span").textContent = "Annulation…";
+              } catch (error) {
+                $("error").textContent = error.message;
+                cancel.disabled = false;
+              }
+            });
+            assistant.append(progressText, cancel);
+          } else if (data.type === "image_progress" && state.activeGenerationId === data.generation_id) {
+            const progressText = assistant.querySelector(".generation-progress span");
+            const progress = assistant.querySelector(".generation-progress progress");
+            if (progressText) {
+              progressText.textContent = `${data.status || "Génération GPU"} · ${data.elapsed_seconds || 0} s`;
+            }
+            if (progress && data.steps) {
+              progress.max = data.steps;
+              progress.value = data.progress || 0;
+            }
+          } else if (data.type === "image") {
+            receivedImage = true;
+            state.activeGenerationId = null;
+            assistant.classList.remove("thinking");
+            assistant.replaceChildren();
+            const caption = document.createElement("p");
+            caption.textContent = data.prompt;
+            assistant.append(caption);
+            renderGeneratedImage(assistant, data);
+          }
         });
         assistant.classList.remove("streaming");
         if (receivedText) renderMarkdown(assistant, assistantText);
-        else assistant.remove();
+        else if (!receivedImage) assistant.remove();
         await refreshConversations();
       } catch (error) {
-        showError(error);
+        if (error.name !== "AbortError") showError(error);
         if (assistantText && assistant) {
           assistant.classList.remove("thinking", "streaming");
           renderMarkdown(assistant, assistantText);
         } else if (assistant) assistant.remove();
       } finally {
-        state.sending = false;
-        $("send").disabled = false;
+        if (state.activeRequest === controller) {
+          state.activeRequest = null;
+          state.sending = false;
+          $("send").disabled = false;
+        }
         $("message").focus();
       }
     });
@@ -1061,7 +2054,7 @@
     (async function init() {
       try {
         const session = await api("/api/me");
-        if (session.authenticated) await startChat(session.email);
+        if (session.authenticated) await startChat(session.email, session.role, session.id);
         else showAuth(session.setup_required);
       } catch (error) {
         showAuth(false);

@@ -42,6 +42,49 @@ try {
         $serverInfo = $null
     }
 
+    if ($serverInfo -and $serverInfo.ui_version -ne $uiVersion) {
+        $listenerIds = @(
+            Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty OwningProcess -Unique
+        )
+        if ($listenerIds.Count -eq 0) {
+            throw "Une ancienne instance JARVIS répond sans écouter sur le port attendu."
+        }
+
+        $serverProcessIds = [System.Collections.Generic.List[int]]::new()
+        foreach ($listenerId in $listenerIds) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $listenerId"
+            while ($process -and $process.CommandLine -match '(?i)\bapp\.main\b') {
+                if (-not $serverProcessIds.Contains([int]$process.ProcessId)) {
+                    $serverProcessIds.Add([int]$process.ProcessId)
+                }
+                $process = Get-CimInstance Win32_Process `
+                    -Filter "ProcessId = $($process.ParentProcessId)" `
+                    -ErrorAction SilentlyContinue
+            }
+            if (-not $serverProcessIds.Contains([int]$listenerId)) {
+                throw "Le port $port répond avec une ancienne version, mais le processus n’est pas reconnu comme JARVIS. Arrêt manuel requis."
+            }
+        }
+
+        foreach ($processId in $serverProcessIds) {
+            if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+                Write-Host "Arrêt de l’ancienne instance JARVIS (PID $processId)..."
+                Stop-Process -Id $processId -ErrorAction Stop
+            }
+        }
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+            throw "L’ancienne instance JARVIS n’a pas libéré le port $port."
+        }
+        $serverInfo = $null
+    }
+
     if (-not $serverInfo) {
         if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
             throw "Le port $port est déjà utilisé par un autre programme. Libérez-le puis relancez start.bat."
@@ -70,7 +113,7 @@ try {
         Write-Host "Réutilisation du serveur JARVIS déjà actif sur le port $port."
     }
     if ($serverInfo.ui_version -ne $uiVersion) {
-        throw "Un ancien serveur JARVIS occupe le port $port. Arrêtez-le avant de relancer start.bat."
+        throw "Le serveur JARVIS démarré ne correspond pas au code local ($($serverInfo.ui_version) au lieu de $uiVersion)."
     }
 
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 10
@@ -166,6 +209,17 @@ try {
         Start-Sleep -Seconds 1
     }
     if ($backendStarted -and $backend.ExitCode -ne 0) {
+        try {
+            $replacement = Invoke-RestMethod `
+                -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 3
+            if ($replacement.ui_version -and $replacement.ui_version -ne $uiVersion) {
+                Write-Host "Cette instance a été remplacée par une version JARVIS plus récente."
+                return
+            }
+        }
+        catch {
+            # Preserve the original failure when no replacement server is available.
+        }
         throw "Le serveur JARVIS s'est arrêté avec le code $($backend.ExitCode)."
     }
     if (-not $backendStarted) {

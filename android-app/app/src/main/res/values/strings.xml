@@ -2,4 +2,5 @@
     <string name="app_name">JARVIS</string>
     <string name="voice_notification_title">JARVIS — écoute vocale</string>
     <string name="voice_notification_stop">Arrêter l’écoute</string>
+    <string name="accessibility_lock_description">JARVIS demande les actions système Android de verrouillage, menu d’alimentation et capture d’écran uniquement à votre demande. Le service ne lit pas le contenu des fenêtres et ne clique pas dans les applications.</string>
 </resources>

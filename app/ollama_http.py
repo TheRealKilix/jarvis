@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from typing import Any
 
 import requests
 
 
 class OllamaClient:
-    def __init__(self, base_url: str, default_model: str):
+    def __init__(self, base_url: str, default_model: str, timeout_seconds: int = 600):
         self.base_url = base_url.rstrip("/")
         self.default_model = default_model
+        self.timeout_seconds = max(1, timeout_seconds)
 
     def is_available(self) -> bool:
         try:
@@ -29,25 +31,61 @@ class OllamaClient:
             if isinstance(item, dict) and isinstance((name := item.get("name")), str)
         ]
 
+    def unload_loaded_models(self) -> None:
+        response = requests.get(f"{self.base_url}/api/ps", timeout=10)
+        response.raise_for_status()
+        models = response.json().get("models", [])
+        for item in models:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name:
+                continue
+            unloaded = requests.post(
+                f"{self.base_url}/api/generate",
+                json={"model": name, "prompt": "", "stream": False, "keep_alive": 0},
+                timeout=60,
+            )
+            unloaded.raise_for_status()
+
+    def unload_models_except(self, keep_model: str) -> None:
+        response = requests.get(f"{self.base_url}/api/ps", timeout=10)
+        response.raise_for_status()
+        models = response.json().get("models", [])
+        for item in models:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name or name == keep_model:
+                continue
+            unloaded = requests.post(
+                f"{self.base_url}/api/generate",
+                json={"model": name, "prompt": "", "stream": False, "keep_alive": 0},
+                timeout=60,
+            )
+            unloaded.raise_for_status()
+
     def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str | None = None,
         temperature: float = 0.7,
         stream: bool = False,
+        format: str | None = None,
     ) -> str | Iterator[str]:
         chosen = (model or self.default_model).strip()
         if not chosen:
             raise ValueError("An Ollama model must be selected.")
+        payload: dict[str, Any] = {
+            "model": chosen,
+            "messages": messages,
+            "stream": stream,
+            "options": {"temperature": temperature},
+        }
+        if chosen.casefold().startswith("qwen3"):
+            payload["think"] = False
+        if format is not None:
+            payload["format"] = format
         response = requests.post(
             f"{self.base_url}/api/chat",
-            json={
-                "model": chosen,
-                "messages": messages,
-                "stream": stream,
-                "options": {"temperature": temperature},
-            },
-            timeout=120,
+            json=payload,
+            timeout=(10, self.timeout_seconds),
             stream=stream,
         )
         response.raise_for_status()

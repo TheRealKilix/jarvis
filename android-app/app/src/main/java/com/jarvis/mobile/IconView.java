@@ -47,6 +47,7 @@ final class IconView extends View {
             case "settings" -> drawSettings(canvas);
             case "copy" -> drawCopy(canvas);
             case "mic" -> drawMic(canvas);
+            case "image" -> drawImage(canvas);
             default -> drawPlus(canvas);
         }
         canvas.restore();
@@ -134,5 +135,17 @@ final class IconView extends View {
         path.moveTo(9, 21);
         path.lineTo(15, 21);
         canvas.drawPath(path, paint);
+    }
+
+    private void drawImage(Canvas canvas) {
+        canvas.drawRoundRect(3, 4, 21, 20, 2, 2, paint);
+        canvas.drawCircle(9, 9, 1.5f, paint);
+        Path mountains = new Path();
+        mountains.moveTo(5, 17);
+        mountains.lineTo(10, 12);
+        mountains.lineTo(13, 15);
+        mountains.lineTo(16, 11);
+        mountains.lineTo(20, 16);
+        canvas.drawPath(mountains, paint);
     }
 }

@@ -21,6 +21,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 final class JarvisApi {
     private static final String PREFERENCES = "jarvis_mobile";
@@ -29,8 +30,13 @@ final class JarvisApi {
     private static final String SESSION_KEY = "session_token";
     private static final String ACTIVE_CONVERSATION_KEY = "active_conversation_id";
     private static final String MODEL_KEY = "selected_model";
-    private static final String WAKE_ENABLED_KEY = "wake_word_enabled";
     private static final String COOKIE_NAME = "jarvis_session";
+    private static final int STREAM_READ_TIMEOUT_MS = 660_000;
+    private static final String DEVICE_ID_KEY = "android_device_id";
+    private static final String DEVICE_CONTROL_ENABLED_KEY = "android_device_control_enabled";
+    private static final String DEVICE_CONTROL_STATUS_KEY = "android_device_control_status";
+    private static final String MUSIC_APP_KEY = "android_music_app";
+    private static final String SEARCH_APP_KEY = "android_search_app";
 
     interface StreamListener {
         void onChunk(String chunk);
@@ -40,6 +46,7 @@ final class JarvisApi {
 
     JarvisApi(Context context) {
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        preferences.edit().remove("wake_word_enabled").apply();
         String oldServer = preferences.getString(SERVER_KEY, "");
         if (oldServer.toLowerCase(java.util.Locale.ROOT).endsWith(".trycloudflare.com")) {
             preferences.edit()
@@ -95,12 +102,79 @@ final class JarvisApi {
         return preferences.getString(MODEL_KEY, "");
     }
 
-    void setWakeWordEnabled(boolean enabled) {
-        preferences.edit().putBoolean(WAKE_ENABLED_KEY, enabled).apply();
+    String getAndroidDeviceId() {
+        String id = preferences.getString(DEVICE_ID_KEY, "");
+        if (id.isEmpty()) {
+            id = UUID.randomUUID().toString();
+            preferences.edit().putString(DEVICE_ID_KEY, id).apply();
+        }
+        return id;
     }
 
-    boolean isWakeWordEnabled() {
-        return preferences.getBoolean(WAKE_ENABLED_KEY, false);
+    boolean isAndroidDeviceControlEnabled() {
+        return preferences.getBoolean(DEVICE_CONTROL_ENABLED_KEY, false);
+    }
+
+    void setAndroidDeviceControlEnabled(boolean enabled) {
+        preferences.edit().putBoolean(DEVICE_CONTROL_ENABLED_KEY, enabled).apply();
+    }
+
+    String getAndroidDeviceControlStatus() {
+        return preferences.getString(DEVICE_CONTROL_STATUS_KEY, "Pas encore connecté au serveur.");
+    }
+
+    void setAndroidDeviceControlStatus(String status) {
+        preferences.edit().putString(DEVICE_CONTROL_STATUS_KEY, status).apply();
+    }
+
+    String getAndroidAppIntegration(String capability) {
+        String key = "music".equals(capability) ? MUSIC_APP_KEY
+                : "search".equals(capability) ? SEARCH_APP_KEY : null;
+        return key == null ? "" : preferences.getString(key, "");
+    }
+
+    void setAndroidAppIntegration(String capability, String packageName) {
+        String key = "music".equals(capability) ? MUSIC_APP_KEY
+                : "search".equals(capability) ? SEARCH_APP_KEY : null;
+        if (key != null) {
+            preferences.edit().putString(key, packageName == null ? "" : packageName).apply();
+        }
+    }
+
+    JSONObject updateAndroidDevice(
+            String deviceId, String name, int battery, JSONArray permissions, boolean enabled)
+            throws IOException, JSONException {
+        JSONObject body = new JSONObject()
+                .put("device_name", name)
+                .put("battery_percent", battery < 0 ? JSONObject.NULL : battery)
+                .put("permissions", permissions)
+                .put("enabled", enabled);
+        return request("PUT", "/api/android/devices/" + Uri.encode(deviceId), body);
+    }
+
+    JSONArray getAndroidDevices() throws IOException, JSONException {
+        return request("GET", "/api/android/devices", null).optJSONArray("devices");
+    }
+
+    JSONObject getNextAndroidCommand(String deviceId) throws IOException, JSONException {
+        return request(
+                "GET",
+                "/api/android/devices/" + Uri.encode(deviceId) + "/commands/next?wait_seconds=20",
+                null);
+    }
+
+    JSONObject reportAndroidCommand(
+            String deviceId, String commandId, String status, JSONObject result)
+            throws IOException, JSONException {
+        return request(
+                "POST",
+                "/api/android/devices/" + Uri.encode(deviceId)
+                        + "/commands/" + Uri.encode(commandId) + "/result",
+                new JSONObject().put("status", status).put("result", result));
+    }
+
+    JSONObject revokeAndroidDevice(String deviceId) throws IOException, JSONException {
+        return request("DELETE", "/api/android/devices/" + Uri.encode(deviceId), null);
     }
 
     static String normalizeServerUrl(String value) throws IllegalArgumentException {
@@ -183,6 +257,21 @@ final class JarvisApi {
         return request("GET", "/api/conversations", null).optJSONArray("conversations");
     }
 
+    JSONArray getAdminUsers() throws IOException, JSONException {
+        return request("GET", "/api/admin/users", null).optJSONArray("users");
+    }
+
+    JSONObject updateUserRole(int userId, String role) throws IOException, JSONException {
+        return request(
+                "PATCH",
+                "/api/admin/users/" + userId,
+                new JSONObject().put("role", role));
+    }
+
+    JSONObject deleteUserAccount(int userId) throws IOException, JSONException {
+        return request("DELETE", "/api/admin/users/" + userId, null);
+    }
+
     JSONObject createConversation() throws IOException, JSONException {
         return request("POST", "/api/conversations", new JSONObject());
     }
@@ -202,16 +291,22 @@ final class JarvisApi {
         return request("DELETE", "/api/conversations/" + Uri.encode(id), null);
     }
 
-    void streamMessage(String conversationId, String message, String model, StreamListener listener)
+    void streamMessage(
+            String conversationId,
+            String message,
+            String model,
+            JSONArray images,
+            StreamListener listener)
             throws IOException, JSONException {
         JSONObject body = new JSONObject()
                 .put("message", message)
-                .put("model", model);
+                .put("model", model)
+                .put("images", images == null ? new JSONArray() : images);
         HttpURLConnection connection = open(
                 "POST",
                 "/api/conversations/" + Uri.encode(conversationId) + "/messages",
                 body);
-        connection.setReadTimeout(0);
+        connection.setReadTimeout(STREAM_READ_TIMEOUT_MS);
         try {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {

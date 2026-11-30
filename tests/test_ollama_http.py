@@ -56,3 +56,47 @@ def test_chat_sends_only_standard_messages_without_tools(monkeypatch):
         "stream": True,
         "options": {"temperature": 0.7},
     }
+    assert captured["timeout"] == (10, 600)
+
+
+def test_chat_uses_configured_read_timeout(monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "Réponse."}}
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.ollama_http.requests.post", fake_post)
+    client = OllamaClient("http://localhost:11434", "qwen3:8b", timeout_seconds=900)
+
+    assert client.chat([{"role": "user", "content": "Salut"}]) == "Réponse."
+    assert captured["timeout"] == (10, 900)
+
+
+def test_qwen3_chat_disables_slow_reasoning(monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "OK."}}
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.ollama_http.requests.post", fake_post)
+    client = OllamaClient("http://localhost:11434", "qwen3:8b")
+
+    client.chat([{"role": "user", "content": "Réponds OK."}], model="qwen3:8b")
+
+    assert captured["json"]["think"] is False

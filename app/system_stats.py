@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import logging
+import os
+import platform
+import time
+from pathlib import Path
 
 import psutil
 
@@ -64,7 +68,7 @@ class SystemStats:
                     logger.debug("Unable to shut down NVIDIA telemetry: %s", exc)
 
     @classmethod
-    def fetch(cls) -> dict[str, float | str | None]:
+    def fetch(cls) -> dict[str, float | int | str | None]:
         memory = psutil.virtual_memory()
         return {
             "cpu_percent": float(psutil.cpu_percent(interval=None)),
@@ -72,4 +76,19 @@ class SystemStats:
             "ram_used_gb": round(memory.used / 1024**3, 2),
             "ram_total_gb": round(memory.total / 1024**3, 2),
             **cls._gpu_stats(),
+        }
+
+    @staticmethod
+    def server_details() -> dict[str, float | int | str]:
+        root = Path.home().anchor or os.path.abspath(os.sep)
+        disk = psutil.disk_usage(root)
+        process = psutil.Process()
+        return {
+            "hostname": platform.node(),
+            "operating_system": f"{platform.system()} {platform.release()}",
+            "cpu_logical_cores": psutil.cpu_count(logical=True) or 0,
+            "uptime_seconds": max(0, int(time.time() - process.create_time())),
+            "disk_percent": float(disk.percent),
+            "disk_used_gb": round(disk.used / 1024**3, 2),
+            "disk_total_gb": round(disk.total / 1024**3, 2),
         }
