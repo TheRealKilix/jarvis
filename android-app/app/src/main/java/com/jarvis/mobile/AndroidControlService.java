@@ -18,6 +18,7 @@ import android.os.Environment;
 import android.os.IBinder;
 import android.os.StatFs;
 import android.provider.ContactsContract;
+import android.provider.CalendarContract;
 import android.telephony.PhoneNumberUtils;
 import android.text.TextUtils;
 import android.util.Log;
@@ -29,8 +30,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.text.DateFormat;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,7 +55,7 @@ public final class AndroidControlService extends Service {
     private static final Set<String> SEQUENCE_ACTIONS = Set.of(
             "OPEN_APP", "SMART_LAUNCH", "SET_VOLUME", "MEDIA_CONTROL", "PLAY_MUSIC",
             "DIAL_CONTACT", "PREPARE_MESSAGE", "OPEN_CHAT", "LOCK_SCREEN",
-            "PREPARE_EMAIL", "APP_SEARCH", "SCREENSHOT", "DEVICE_INFO", "SET_ALARM",
+            "PREPARE_EMAIL", "APP_SEARCH", "SCREENSHOT", "DEVICE_INFO", "READ_CALENDAR", "SET_ALARM",
             "WEB_SEARCH", "OPEN_SETTING", "POWER_DIALOG");
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -136,6 +140,10 @@ public final class AndroidControlService extends Service {
                 == PackageManager.PERMISSION_GRANTED) {
             permissions.put("READ_CONTACTS");
         }
+        if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                == PackageManager.PERMISSION_GRANTED) {
+            permissions.put("READ_CALENDAR");
+        }
         if (MediaSessionControlService.hasAccess(this)) {
             permissions.put("MEDIA_SESSION_CONTROL");
         }
@@ -195,6 +203,12 @@ public final class AndroidControlService extends Service {
                 throw new IllegalArgumentException("Une étape de cette séquence n’est pas autorisée.");
             }
             JSONObject stepParameters = step.optJSONObject("parameters");
+            if ("OPEN_APP".equals(action) && i + 1 < steps.length()
+                    && launchesAppForMusic(
+                            stepParameters == null ? new JSONObject() : stepParameters,
+                            steps.optJSONObject(i + 1))) {
+                continue;
+            }
             ActionResult result;
             try {
                 result = executeAction(
@@ -216,6 +230,18 @@ public final class AndroidControlService extends Service {
             completed.add(result.message);
         }
         return new ActionResult("completed", TextUtils.join(" Puis, ", completed));
+    }
+
+    private boolean launchesAppForMusic(JSONObject openParameters, JSONObject nextStep) {
+        if (nextStep == null || !"PLAY_MUSIC".equals(nextStep.optString("action", ""))) {
+            return false;
+        }
+        JSONObject musicParameters = nextStep.optJSONObject("parameters");
+        String appName = normalize(openParameters.optString("app_name", ""));
+        String musicApp = normalize(
+                musicParameters == null ? "" : musicParameters.optString("app", ""));
+        return (appName.contains("spotify") && musicApp.contains("spotify"))
+                || (appName.contains("youtube") && musicApp.contains("youtube"));
     }
 
     private ActionResult executeAction(String action, JSONObject parameters, String commandId)
@@ -250,6 +276,8 @@ public final class AndroidControlService extends Service {
                 return completed("Demande de capture d’écran transmise à Android.");
             case "DEVICE_INFO":
                 return getDeviceInfo(parameters);
+            case "READ_CALENDAR":
+                return readCalendar(parameters);
             case "SET_ALARM":
                 return setAlarm(parameters, commandId);
             case "LOCK_SCREEN":
@@ -569,6 +597,87 @@ public final class AndroidControlService extends Service {
                 totalBytes / gibibyte));
     }
 
+    private ActionResult readCalendar(JSONObject parameters) {
+        if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException(
+                    "Autorisez l’accès à l’agenda dans Paramètres → Intégrations pour lire vos événements.");
+        }
+        String period = parameters.optString("period", "THIS_WEEK");
+        Calendar start = Calendar.getInstance();
+        start.setFirstDayOfWeek(Calendar.MONDAY);
+        if ("NEXT_WEEK".equals(period) || "THIS_WEEK".equals(period)) {
+            start.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY);
+            start.set(Calendar.HOUR_OF_DAY, 0);
+            start.set(Calendar.MINUTE, 0);
+            start.set(Calendar.SECOND, 0);
+            start.set(Calendar.MILLISECOND, 0);
+            if ("NEXT_WEEK".equals(period)) start.add(Calendar.WEEK_OF_YEAR, 1);
+        } else if ("TODAY".equals(period) || "TOMORROW".equals(period)) {
+            start.set(Calendar.HOUR_OF_DAY, 0);
+            start.set(Calendar.MINUTE, 0);
+            start.set(Calendar.SECOND, 0);
+            start.set(Calendar.MILLISECOND, 0);
+            if ("TOMORROW".equals(period)) start.add(Calendar.DAY_OF_YEAR, 1);
+        } else if (!"NEXT_7_DAYS".equals(period)) {
+            throw new IllegalArgumentException("Période d’agenda non prise en charge.");
+        }
+        Calendar end = (Calendar) start.clone();
+        if ("TODAY".equals(period) || "TOMORROW".equals(period)) {
+            end.add(Calendar.DAY_OF_YEAR, 1);
+        } else if ("NEXT_7_DAYS".equals(period)) {
+            end.add(Calendar.DAY_OF_YEAR, 7);
+        } else {
+            end.add(Calendar.WEEK_OF_YEAR, 1);
+        }
+
+        Uri.Builder range = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                .appendPath(Long.toString(start.getTimeInMillis()))
+                .appendPath(Long.toString(end.getTimeInMillis()));
+        String[] columns = {
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.EVENT_LOCATION
+        };
+        DateFormat dateTime = DateFormat.getDateTimeInstance(
+                DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault());
+        DateFormat date = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault());
+        StringBuilder summary = new StringBuilder("Événements de votre agenda :");
+        int count = 0;
+        try (Cursor cursor = getContentResolver().query(
+                range.build(), columns, null, null,
+                CalendarContract.Instances.BEGIN + " ASC")) {
+            if (cursor == null) {
+                throw new IllegalStateException("Android n’a pas pu lire les événements du calendrier.");
+            }
+            int titleColumn = cursor.getColumnIndexOrThrow(CalendarContract.Instances.TITLE);
+            int beginColumn = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN);
+            int allDayColumn = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY);
+            int locationColumn = cursor.getColumnIndexOrThrow(
+                    CalendarContract.Instances.EVENT_LOCATION);
+            while (cursor.moveToNext() && count < 30) {
+                String title = cursor.getString(titleColumn);
+                boolean allDay = cursor.getInt(allDayColumn) != 0;
+                long beginsAt = cursor.getLong(beginColumn);
+                String location = cursor.getString(locationColumn);
+                summary.append("\n• ");
+                summary.append(allDay ? date.format(new Date(beginsAt))
+                        : dateTime.format(new Date(beginsAt)));
+                summary.append(" — ").append(TextUtils.isEmpty(title) ? "Événement sans titre" : title);
+                if (!TextUtils.isEmpty(location)) summary.append(" (").append(location).append(')');
+                count++;
+            }
+        } catch (SecurityException exception) {
+            throw new SecurityException(
+                    "Android a refusé la lecture de l’agenda. Vérifiez l’autorisation READ_CALENDAR.");
+        }
+        if (count == 0) return completed("Aucun événement trouvé pour cette période.");
+        if (count == 30) summary.append("\nLa liste est limitée aux 30 premiers événements.");
+        return completed(summary.toString());
+    }
+
     private ActionResult openSetting(JSONObject parameters, String commandId) throws Exception {
         String setting = parameters.optString("setting", "").trim();
         String operation = parameters.optString("operation", "").trim();
@@ -674,6 +783,41 @@ public final class AndroidControlService extends Service {
         }
         String musicAppName = musicPackage.equals("com.spotify.music")
                 ? "Spotify" : "YouTube Music";
+        if ("com.spotify.music".equals(musicPackage)
+                && SpotifyIntegration.isConnected(this)) {
+            if (MainActivity.isVisible()) {
+                Intent spotify = getPackageManager().getLaunchIntentForPackage(musicPackage);
+                if (spotify != null) {
+                    spotify.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(spotify);
+                    Thread.sleep(1_000);
+                }
+            }
+            Exception spotifyError = null;
+            long deviceDeadline = android.os.SystemClock.elapsedRealtime() + 5_000;
+            do {
+                try {
+                    return completed(SpotifyIntegration.play(this, query));
+                } catch (IllegalStateException exception) {
+                    if (exception.getMessage() == null
+                            || !exception.getMessage().startsWith("Aucun appareil Spotify disponible")) {
+                        spotifyError = exception;
+                        break;
+                    }
+                    spotifyError = exception;
+                }
+                Thread.sleep(500);
+            } while (android.os.SystemClock.elapsedRealtime() < deviceDeadline);
+            if (query.isEmpty()) {
+                String nativeError = MediaSessionControlService.control(
+                        this, musicPackage, "PLAY");
+                if (nativeError == null) {
+                    return completed("Lecture confirmée par la session active de Spotify.");
+                }
+            }
+            if (spotifyError != null) throw spotifyError;
+            throw new IllegalStateException("Spotify n’a pas confirmé le démarrage de la lecture.");
+        }
         if (query.isEmpty()) {
             String playbackError = MediaSessionControlService.control(
                     this, musicPackage, "PLAY");
@@ -720,16 +864,26 @@ public final class AndroidControlService extends Service {
                             + " ». Android ne permet pas de sélectionner automatiquement un titre; "
                             + "touchez le résultat voulu.");
         }
-        Thread.sleep(1_000);
-        String playbackError = MediaSessionControlService.control(
-                this, musicPackage, "PLAY");
-        if (playbackError == null) {
-            return completed("Lecture confirmée par la session active de "
-                    + musicAppName + ".");
+        String playbackError = null;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5_000;
+        do {
+            playbackError = MediaSessionControlService.control(
+                    this, musicPackage, "PLAY");
+            if (playbackError == null) {
+                return completed("Lecture confirmée par la session active de "
+                        + musicAppName + ".");
+            }
+            if (playbackError.startsWith("Pour contrôler réellement")) {
+                throw new SecurityException(playbackError);
+            }
+            Thread.sleep(250);
+        } while (android.os.SystemClock.elapsedRealtime() < deadline);
+        if (playbackError != null) {
+            throw new IllegalStateException(
+                    musicAppName + " a été ouvert, mais aucune session active n’a confirmé la lecture. "
+                            + playbackError);
         }
-        throw new IllegalStateException(
-                musicAppName + " a été ouvert, mais aucun titre actif n’a pu être relancé. "
-                        + playbackError);
+        throw new IllegalStateException(musicAppName + " n’a pas confirmé le démarrage de la lecture.");
     }
 
     private ActionResult prepareCall(JSONObject parameters, String commandId) throws Exception {

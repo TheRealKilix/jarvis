@@ -42,6 +42,10 @@ $notes = @"
 - Ajoute des prévisions Open-Meteo pour une ville, avec demande de localisation en suivi si elle manque.
 - Reconnaît les salutations dans les commandes d’ouverture et choisit Google Photos pour les demandes naturelles de galerie; comprend les réponses « ouvre celle que tu veux ».
 - Évite que la reconnaissance des mots courts de la voix synthétique n’interrompe JARVIS ou ne relance une réponse en boucle; masque les états d’écoute pendant la réflexion et la parole.
+- Met en pause SpeechRecognizer pendant la synthèse vocale pour supprimer la boucle d’auto-écoute, puis reprend l’écoute après la réponse.
+- Ajoute la lecture réelle de l’agenda Android avec autorisation explicite, ainsi que l’analyse de « planning de la semaine ».
+- Ajoute la liaison Spotify PKCE depuis les paramètres et le démarrage/vérification de lecture via l’API Spotify; la lecture Web API exige Premium.
+- Exécute de bout en bout « ouvre Spotify et lance ma musique » en ciblant Spotify et en confirmant le lecteur avant d’annoncer la lecture.
 "@
 
 gh auth status | Out-Null

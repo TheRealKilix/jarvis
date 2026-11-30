@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_ATTACH_IMAGES = 43;
     private static final int REQUEST_ANDROID_CONTROL_NOTIFICATIONS = 44;
     private static final int REQUEST_ANDROID_CONTROL_CONTACTS = 45;
+    private static final int REQUEST_ANDROID_CALENDAR = 46;
     private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -324,6 +325,21 @@ public class MainActivity extends Activity {
             showServerSetup("");
             completeInitialNavigation();
         }
+    }
+
+    private void finishSpotifyAuthorization(Uri callback) {
+        network.execute(() -> {
+            try {
+                String result = SpotifyIntegration.completeAuthorization(this, callback);
+                runOnMain(() -> {
+                    showToast(result);
+                    if (settingsOpen) buildSettingsScreen();
+                });
+            } catch (Exception exception) {
+                runOnMain(() -> showToast("Connexion Spotify impossible : "
+                        + exception.getMessage()));
+            }
+        });
     }
 
     private void verifySavedServer() {
@@ -1192,9 +1208,10 @@ public class MainActivity extends Activity {
                                     lastVoiceUtteranceDone = true;
                                     voiceSpeechActive = false;
                                     voiceSpeechSpeaking = false;
-                                    setExpectedVoiceText("");
+                                    clearExpectedVoiceTextNow();
+                                    setVoiceSpeechOutputActive(false);
                                     if (voiceConversationActive) {
-                                        showVoiceStatus("Je t’écoute…", true);
+                                        showVoiceStatus("Réponse terminée · reprise de l’écoute…", true);
                                         updateImmersiveVoiceTranscript("");
                                     } else {
                                         showVoiceStatus("Réponse vocale terminée.", false);
@@ -1208,8 +1225,13 @@ public class MainActivity extends Activity {
 
                         @Override
                         public void onError(String utteranceId) {
-                            runOnMain(() ->
-                                    showVoiceStatus("La synthèse vocale a échoué.", false));
+                            runOnMain(() -> {
+                                voiceSpeechSpeaking = false;
+                                voiceSpeechActive = false;
+                                if (responseTts != null) responseTts.stop();
+                                setVoiceSpeechOutputActive(false);
+                                showVoiceStatus("La synthèse vocale a échoué.", false);
+                            });
                         }
                     });
                 }
@@ -1327,10 +1349,22 @@ public class MainActivity extends Activity {
         String utteranceId = "jarvis-response-" + ++voiceUtteranceSequence;
         lastVoiceUtteranceId = utteranceId;
         lastVoiceUtteranceDone = false;
+        setVoiceSpeechOutputActive(true);
         if (responseTts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
                 == TextToSpeech.ERROR) {
+            if (responseTts != null) responseTts.stop();
+            voiceSpeechSpeaking = false;
+            setVoiceSpeechOutputActive(false);
             showVoiceStatus("Impossible de lire la réponse à voix haute.", false);
         }
+    }
+
+    private void setVoiceSpeechOutputActive(boolean active) {
+        if (!voiceConversationActive) return;
+        Intent update = new Intent(this, VoiceCaptureService.class)
+                .setAction(VoiceCaptureService.ACTION_SET_SPEECH_OUTPUT_ACTIVE)
+                .putExtra(VoiceCaptureService.EXTRA_SPEECH_OUTPUT_ACTIVE, active);
+        startService(update);
     }
 
     private void reportVoiceSpeechUnavailable() {
@@ -2283,6 +2317,17 @@ public class MainActivity extends Activity {
                     : "L’accès aux contacts reste désactivé.");
             return;
         }
+        if (requestCode == REQUEST_ANDROID_CALENDAR) {
+            if (settingsOpen && settingsPermissionStatus != null) {
+                settingsPermissionStatus.setText(permissionSummary());
+            }
+            showToast(grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    ? "Accès à l’agenda autorisé. Les comptes synchronisés sur Android sont disponibles."
+                    : "L’accès à l’agenda reste désactivé.");
+            if (settingsOpen) buildSettingsScreen();
+            return;
+        }
         if (requestCode != REQUEST_VOICE_PERMISSIONS || !voicePermissionPending) return;
         voicePermissionPending = false;
         if (!hasVoicePermissions()) {
@@ -2713,6 +2758,71 @@ public class MainActivity extends Activity {
         addSettingsAction(account, "Se déconnecter", view -> logout(), true);
         content.addView(account, fullWidth());
 
+        addSettingsHeading(content, "INTÉGRATIONS");
+        LinearLayout integrations = settingsCard();
+        integrations.addView(label("Agenda du téléphone", 15, TEXT, Typeface.BOLD));
+        TextView calendarDescription = label(
+                "Utilise les calendriers déjà synchronisés sur Android. Les événements ne sont "
+                        + "lus qu’après votre autorisation; le résultat est transmis au serveur "
+                        + "JARVIS via HTTPS pour répondre.",
+                12, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams calendarDescriptionParams = fullWidth();
+        calendarDescriptionParams.topMargin = dp(5);
+        integrations.addView(calendarDescription, calendarDescriptionParams);
+        addSettingsAction(
+                integrations,
+                checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                        == PackageManager.PERMISSION_GRANTED
+                        ? "Accès à l’agenda autorisé"
+                        : "Lier l’agenda Android",
+                view -> requestAndroidCalendarPermission(),
+                false);
+        TextView spotifyHeading = label("Compte Spotify", 15, TEXT, Typeface.BOLD);
+        LinearLayout.LayoutParams spotifyHeadingParams = fullWidth();
+        spotifyHeadingParams.topMargin = dp(15);
+        integrations.addView(spotifyHeading, spotifyHeadingParams);
+        String spotifyDescription = "L’API Spotify peut démarrer un titre ou vos titres enregistrés. "
+                + "La lecture distante nécessite Spotify Premium et un identifiant client Spotify.";
+        TextView spotifyNote = label(spotifyDescription, 12, MUTED, Typeface.NORMAL);
+        LinearLayout.LayoutParams spotifyNoteParams = fullWidth();
+        spotifyNoteParams.topMargin = dp(5);
+        integrations.addView(spotifyNote, spotifyNoteParams);
+        if (SpotifyIntegration.isConnected(this)) {
+            TextView accountStatus = label(
+                    "Compte Spotify connecté",
+                    12, ACCENT, Typeface.NORMAL);
+            LinearLayout.LayoutParams accountStatusParams = fullWidth();
+            accountStatusParams.topMargin = dp(8);
+            integrations.addView(accountStatus, accountStatusParams);
+            addSettingsAction(
+                    integrations, "Dissocier Spotify",
+                    view -> showSpotifyDisconnectConfirmation(), true);
+        } else {
+            addSettingsAction(
+                    integrations,
+                    SpotifyIntegration.clientId(this).isEmpty()
+                            ? "Configurer et lier Spotify"
+                            : "Lier mon compte Spotify",
+                    view -> {
+                        if (SpotifyIntegration.clientId(this).isEmpty()) {
+                            showSpotifyClientIdEditor();
+                        } else {
+                            beginSpotifyAuthorization();
+                        }
+                    },
+                    true);
+            TextView redirect = label(
+                    "Dans votre application Spotify Developer, ajoutez cette Redirect URI "
+                            + "de boucle locale : " + SpotifyIntegration.REDIRECT_URI
+                            + " (JARVIS choisit le port local au moment de la connexion).",
+                    11, MUTED, Typeface.NORMAL);
+            redirect.setTextIsSelectable(true);
+            LinearLayout.LayoutParams redirectParams = fullWidth();
+            redirectParams.topMargin = dp(7);
+            integrations.addView(redirect, redirectParams);
+        }
+        content.addView(integrations, fullWidth());
+
         addSettingsHeading(content, "CONNEXION");
         LinearLayout server = settingsCard();
         server.addView(label("Serveur JARVIS", 15, TEXT, Typeface.BOLD));
@@ -2781,9 +2891,9 @@ public class MainActivity extends Activity {
         voiceStatusParams.topMargin = dp(5);
         voice.addView(settingsVoiceStatus, voiceStatusParams);
         TextView voiceNote = label(
-                "Touchez une fois le micro pour démarrer, parlez sans le retoucher, puis "
-                        + "interrompez JARVIS en parlant. Le bouton « Terminer le dialogue » "
-                        + "arrête le microphone.",
+                "Touchez le micro une fois pour démarrer. Le microphone se met en pause pendant "
+                        + "la réponse vocale afin que JARVIS ne s’entende pas lui-même; parlez "
+                        + "après la fin de sa réponse. « Terminer le dialogue » arrête l’écoute.",
                 11, MUTED, Typeface.NORMAL);
         voiceNote.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams voiceNoteParams = fullWidth();
@@ -3048,7 +3158,75 @@ public class MainActivity extends Activity {
         String contacts = checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
                 == PackageManager.PERMISSION_GRANTED
                 ? "Contacts : autorisés" : "Contacts : non autorisés";
-        return microphone + "\n" + notifications + "\n" + contacts;
+        String calendar = checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                == PackageManager.PERMISSION_GRANTED
+                ? "Agenda : autorisé" : "Agenda : non autorisé";
+        return microphone + "\n" + notifications + "\n" + contacts + "\n" + calendar;
+    }
+
+    private void requestAndroidCalendarPermission() {
+        if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                == PackageManager.PERMISSION_GRANTED) {
+            showToast("L’accès à l’agenda est déjà autorisé.");
+            return;
+        }
+        showCustomConfirmation(
+                "Lier l’agenda Android",
+                "JARVIS lira les événements des calendriers synchronisés sur ce téléphone "
+                        + "uniquement lorsque vous posez une question sur votre planning. "
+                        + "Le résultat sera transmis au serveur JARVIS via HTTPS; aucune "
+                        + "modification ne sera effectuée.",
+                "Autoriser",
+                () -> requestPermissions(
+                        new String[] {android.Manifest.permission.READ_CALENDAR},
+                        REQUEST_ANDROID_CALENDAR),
+                false);
+    }
+
+    private void showSpotifyClientIdEditor() {
+        EditText editor = editField(
+                "Identifiant client Spotify",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        editor.setSingleLine(true);
+        String current = SpotifyIntegration.clientId(this);
+        if (!current.isEmpty()) editor.setText(current);
+        showCustomEditor("Configurer Spotify", editor, "Continuer", () -> {
+            try {
+                SpotifyIntegration.setClientId(this, editor.getText().toString());
+                dismissCustomModal();
+                beginSpotifyAuthorization();
+            } catch (IllegalArgumentException exception) {
+                if (customModalError != null) {
+                    customModalError.setText(exception.getMessage());
+                    customModalError.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+    }
+
+    private void beginSpotifyAuthorization() {
+        try {
+            Uri authorization = SpotifyIntegration.authorizationUri(
+                    this, this::finishSpotifyAuthorization);
+            startActivity(new Intent(Intent.ACTION_VIEW, authorization));
+        } catch (Exception exception) {
+            SpotifyIntegration.cancelAuthorization(this);
+            showToast("Impossible d’ouvrir l’autorisation Spotify : "
+                    + exception.getMessage());
+        }
+    }
+
+    private void showSpotifyDisconnectConfirmation() {
+        showCustomConfirmation(
+                "Dissocier Spotify",
+                "JARVIS supprimera les jetons chiffrés de cet appareil. Votre compte Spotify "
+                        + "et vos playlists ne seront pas modifiés.",
+                "Dissocier",
+                () -> {
+                    SpotifyIntegration.disconnect(this);
+                    buildSettingsScreen();
+                },
+                true);
     }
 
     private void toggleAndroidControl() {

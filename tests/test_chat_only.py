@@ -457,6 +457,7 @@ def test_unavailable_email_and_calendar_data_are_not_fabricated(monkeypatch, tmp
             "e-mails" in response.text
             or "e-mail" in response.text
             or "agenda" in response.text
+            or "Aucun téléphone JARVIS connecté" in response.text
             or "Aucune action exécutée" in response.text
         )
 

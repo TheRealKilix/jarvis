@@ -22,11 +22,14 @@ public final class VoiceCaptureService extends Service {
     static final String ACTION_CONTINUOUS = "com.jarvis.mobile.action.CONTINUOUS_LISTEN";
     static final String ACTION_STOP = "com.jarvis.mobile.action.STOP_VOICE";
     static final String ACTION_SET_SPOKEN_TEXT = "com.jarvis.mobile.action.SET_SPOKEN_TEXT";
+    static final String ACTION_SET_SPEECH_OUTPUT_ACTIVE =
+            "com.jarvis.mobile.action.SET_SPEECH_OUTPUT_ACTIVE";
     static final String ACTION_VOICE_EVENT = "com.jarvis.mobile.action.VOICE_EVENT";
     static final String EXTRA_EVENT = "event";
     static final String EXTRA_TEXT = "text";
     static final String EXTRA_RESPONSE = "response";
     static final String EXTRA_SPOKEN_TEXT = "spoken_text";
+    static final String EXTRA_SPEECH_OUTPUT_ACTIVE = "speech_output_active";
 
     static final String EVENT_STATE = "state";
     static final String EVENT_PARTIAL = "partial";
@@ -47,6 +50,7 @@ public final class VoiceCaptureService extends Service {
     private boolean stopped;
     private boolean foregroundActive;
     private boolean continuous;
+    private boolean speechOutputActive;
     private boolean speechStartEventSent;
     private int recognizerGeneration;
     private int noSpeechRetries;
@@ -106,6 +110,11 @@ public final class VoiceCaptureService extends Service {
             expectedSpokenText = intent == null ? "" : intent.getStringExtra(EXTRA_SPOKEN_TEXT);
             return START_NOT_STICKY;
         }
+        if (ACTION_SET_SPEECH_OUTPUT_ACTIVE.equals(action)) {
+            setSpeechOutputActive(intent != null
+                    && intent.getBooleanExtra(EXTRA_SPEECH_OUTPUT_ACTIVE, false));
+            return START_NOT_STICKY;
+        }
         if ((ACTION_LISTEN_ONCE.equals(action) || ACTION_CONTINUOUS.equals(action))
                 && !captureStarted) {
             continuous = ACTION_CONTINUOUS.equals(action);
@@ -130,6 +139,7 @@ public final class VoiceCaptureService extends Service {
     }
 
     private void startRecognizer(boolean offline) {
+        if (stopped || speechOutputActive) return;
         speechStartEventSent = false;
         if (Build.VERSION.SDK_INT >= 31 && offline
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
@@ -262,7 +272,7 @@ public final class VoiceCaptureService extends Service {
     }
 
     private void finishWithoutFinalResult(String reason) {
-        if (stopped) return;
+        if (stopped || speechOutputActive) return;
         if (!latestPartial.isEmpty()) {
             submitTranscript(latestPartial);
             return;
@@ -289,6 +299,7 @@ public final class VoiceCaptureService extends Service {
     }
 
     private void submitTranscript(String transcript) {
+        if (speechOutputActive) return;
         String cleaned = transcript == null ? "" : transcript.trim();
         if (cleaned.isEmpty()) {
             fail("Aucun texte exploitable n’a été transcrit.");
@@ -319,7 +330,7 @@ public final class VoiceCaptureService extends Service {
     }
 
     private void restartContinuousListening() {
-        if (stopped) return;
+        if (stopped || speechOutputActive) return;
         latestPartial = "";
         releaseRecognizer();
         startForegroundIfNeeded("Dialogue continu · dites votre demande");
@@ -446,10 +457,34 @@ public final class VoiceCaptureService extends Service {
         }
     }
 
+    private void setSpeechOutputActive(boolean active) {
+        if (stopped || speechOutputActive == active) return;
+        speechOutputActive = active;
+        main.removeCallbacks(resumeAfterSpeech);
+        if (active) {
+            latestPartial = "";
+            releaseRecognizer();
+            updateNotification("JARVIS parle · microphone en pause");
+            return;
+        }
+        if (!continuous || !captureStarted) return;
+        main.postDelayed(resumeAfterSpeech, 700);
+    }
+
+    private final Runnable resumeAfterSpeech = () -> {
+        if (stopped || speechOutputActive || !continuous || !captureStarted) return;
+        try {
+            startRecognizer(offlineRetryUsed);
+        } catch (RuntimeException exception) {
+            fail("Impossible de reprendre l’écoute : " + exception.getMessage());
+        }
+    };
+
     private void stopCapture() {
         if (stopped) return;
         stopped = true;
         main.removeCallbacks(captureTimeout);
+        main.removeCallbacks(resumeAfterSpeech);
         releaseRecognizer();
         removeForegroundNotification();
         stopSelf();
@@ -466,6 +501,7 @@ public final class VoiceCaptureService extends Service {
         if (!stopped) {
             stopped = true;
             main.removeCallbacks(captureTimeout);
+            main.removeCallbacks(resumeAfterSpeech);
             releaseRecognizer();
             removeForegroundNotification();
         }

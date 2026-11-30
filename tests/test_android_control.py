@@ -197,7 +197,6 @@ def test_personal_data_requests_fail_closed_instead_of_reaching_chat_model():
         "le dernier message Outlook",
         "supprime le message Proton que je viens de recevoir",
         "envoie un email",
-        "consulte mon agenda et dis-moi ce qui est prévu dans la semaine",
         "ouvre mes photos, regarde la dernière image et décris-la",
     ):
         action = parse_simple_android_action(phrase)
@@ -261,7 +260,26 @@ def test_android_restrictions_and_simple_action_sequences_are_explicit():
     assert sequence.action == "SEQUENCE"
     assert sequence.parameters["steps"] == [
         {"action": "OPEN_APP", "parameters": {"app_name": "Spotify"}},
-        {"action": "MEDIA_CONTROL", "parameters": {"command": "PAUSE"}},
+        {
+            "action": "MEDIA_CONTROL",
+            "parameters": {"command": "PAUSE", "app": "spotify"},
+        },
+    ]
+
+
+def test_calendar_read_is_routed_and_compound_spotify_play_targets_spotify():
+    calendar = parse_simple_android_action("regarde mon planning de la semaine")
+    assert calendar.action == "READ_CALENDAR"
+    assert calendar.parameters == {"period": "THIS_WEEK"}
+
+    sequence = parse_simple_android_action("ouvre Spotify et lance ma musique")
+    assert sequence.action == "SEQUENCE"
+    assert sequence.parameters["steps"] == [
+        {"action": "OPEN_APP", "parameters": {"app_name": "Spotify"}},
+        {
+            "action": "PLAY_MUSIC",
+            "parameters": {"query": "", "app": "spotify"},
+        },
     ]
 
 

@@ -221,6 +221,14 @@ _SCREENSHOT_ANALYSIS = re.compile(
     r"\b(?:décris|decris|analyse|lis|résume|resume)\b",
     re.IGNORECASE,
 )
+_CALENDAR_QUERY = re.compile(
+    r"\b(?:regarde|consulte|lis|montre|affiche|vérifie|verifie|"
+    r"qu['’]est-ce qui est prévu|quoi est prévu|qu['’]est-ce que j['’]ai)\b"
+    r".{0,100}\b(?:mon\s+)?(?:planning|agenda|calendrier|rendez-vous|événements?|evenements?)\b"
+    r"|\b(?:mon\s+)?(?:planning|agenda|calendrier)\b"
+    r".{0,80}\b(?:cette semaine|de la semaine|la semaine prochaine|demain|aujourd['’]hui)\b",
+    re.IGNORECASE,
+)
 _INCOMPLETE_EMAIL_SEND = re.compile(
     r"\b(?:envoie|envoi|envoies|prépare|prepare|compose|écris|ecris)\b"
     r".{0,80}\b(?:e-?mails?|courriels?)\b|"
@@ -272,13 +280,14 @@ _ANDROID_INTENT = re.compile(
     r"\b(?:lance|ouvre|démarre|demarre|mets|met|règle|regle|baisse|augmente|"
     r"appelle|appeler|appel|reprends|passe|pause|joue|play|start|resume|"
     r"verrouille|bloque|lock|envoie|envoi|écris|ecris|cherche|recherche|"
-    r"active|désactive|desactive|coupe|déconnecte|deconnecte|ferme|quitte)\b",
+    r"active|désactive|desactive|coupe|déconnecte|deconnecte|ferme|quitte|"
+    r"regarde|consulte|lis|montre|affiche|vérifie|verifie)\b",
     re.IGNORECASE,
 )
 
 
 def looks_like_android_intent(message: str) -> bool:
-    return bool(_ANDROID_INTENT.search(message))
+    return bool(_ANDROID_INTENT.search(message) or _CALENDAR_QUERY.search(message))
 
 
 def parse_simple_android_action(
@@ -302,6 +311,17 @@ def parse_simple_android_action(
         flags=re.IGNORECASE,
     )
     normalized = text.casefold().strip(" .!?")
+
+    if _CALENDAR_QUERY.search(text):
+        lowered = text.casefold()
+        period = (
+            "NEXT_WEEK" if "semaine prochaine" in lowered
+            else "TODAY" if "aujourd" in lowered
+            else "TOMORROW" if "demain" in lowered
+            else "THIS_WEEK" if "semaine" in lowered
+            else "NEXT_7_DAYS"
+        )
+        return AndroidAction("READ_CALENDAR", {"period": period})
 
     previous_assistant = next(
         (
@@ -463,6 +483,21 @@ def parse_simple_android_action(
             and all(step is not None and step.action != "UNSUPPORTED_ACTION" for step in steps)
         ):
             valid_steps = [step for step in steps if step is not None]
+            for index in range(1, len(valid_steps)):
+                previous = valid_steps[index - 1]
+                current = valid_steps[index]
+                if (
+                    previous.action == "OPEN_APP"
+                    and current.action in {"PLAY_MUSIC", "MEDIA_CONTROL"}
+                    and not current.parameters.get("app")
+                ):
+                    app_name = str(previous.parameters.get("app_name", "")).casefold()
+                    if app_name in {"spotify", "youtube music"}:
+                        valid_steps[index] = AndroidAction(
+                            current.action,
+                            {**current.parameters, "app": app_name},
+                            current.requires_confirmation,
+                        )
             return AndroidAction(
                 "SEQUENCE",
                 {
@@ -786,11 +821,12 @@ def classify_android_action(
                     "PREPARE_EMAIL(email_address,subject,message,app outlook/gmail facultative), "
                     "OPEN_CHAT(contact_name,app whatsapp), LOCK_SCREEN, OPEN_SETTING(setting), "
                     "WEB_SEARCH(query), APP_SEARCH(app_name amazon/youtube/youtube music,query), "
-                    "DEVICE_INFO(kind storage/battery), "
+                    "DEVICE_INFO(kind storage/battery), READ_CALENDAR(period THIS_WEEK/NEXT_WEEK/"
+                    "TODAY/TOMORROW/NEXT_7_DAYS), "
                     "SCREENSHOT, SET_ALARM(hour,minute), POWER_DIALOG, ou SEQUENCE avec 2 à 4 étapes "
                     "dans steps [{action,parameters}]. N'invente aucun contact, numéro, application "
-                    "ou résultat. Les recherches, lecture, suppression ou résumé d'e-mails et d'agenda "
-                    "ne sont pas pris en charge : retourne UNSUPPORTED_ACTION. Un message ou e-mail "
+                    "ou résultat. READ_CALENDAR est autorisé seulement avec la permission Android "
+                    "READ_CALENDAR. Les e-mails restent inaccessibles. Un message ou e-mail "
                     "doit toujours être préparé pour confirmation, jamais envoyé. "
                     "Une recherche musicale ouvre ses résultats mais ne prétends pas avoir lancé un titre. "
                     "Pour wifi/bluetooth, OPEN_SETTING ouvre les réglages; ne prétends pas changer l'état. "
@@ -910,6 +946,10 @@ def _validate_model_step(payload: Any, message: str) -> AndroidAction | None:
             return AndroidAction(
                 "APP_SEARCH", {"app_name": app.casefold(), "query": query.strip()}
             )
+    elif action == "READ_CALENDAR" and parameters.get("period") in {
+        "THIS_WEEK", "NEXT_WEEK", "TODAY", "TOMORROW", "NEXT_7_DAYS"
+    }:
+        return AndroidAction("READ_CALENDAR", {"period": parameters["period"]})
     elif action == "DEVICE_INFO" and parameters.get("kind") in {"storage", "battery"}:
         return AndroidAction("DEVICE_INFO", {"kind": parameters["kind"]})
     elif action == "SCREENSHOT" and not parameters:
