@@ -46,6 +46,8 @@ $notes = @"
 - Ajoute la lecture réelle de l’agenda Android avec autorisation explicite, ainsi que l’analyse de « planning de la semaine ».
 - Ajoute la liaison Spotify PKCE depuis les paramètres et le démarrage/vérification de lecture via l’API Spotify; la lecture Web API exige Premium.
 - Exécute de bout en bout « ouvre Spotify et lance ma musique » en ciblant Spotify et en confirmant le lecteur avant d’annoncer la lecture.
+- Permet de modifier l’identifiant Client Spotify depuis les paramètres même après une configuration invalide et évite qu’un ancien retour OAuth annule une nouvelle liaison.
+- Étend la recherche Android aux applications tierces qui déclarent l’intent de recherche Android; les autres peuvent toujours être ouvertes, sans prétendre les piloter.
 "@
 
 gh auth status | Out-Null

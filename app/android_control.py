@@ -820,7 +820,8 @@ def classify_android_action(
                     "PREPARE_MESSAGE(contact_name,message,app sms/whatsapp), "
                     "PREPARE_EMAIL(email_address,subject,message,app outlook/gmail facultative), "
                     "OPEN_CHAT(contact_name,app whatsapp), LOCK_SCREEN, OPEN_SETTING(setting), "
-                    "WEB_SEARCH(query), APP_SEARCH(app_name amazon/youtube/youtube music,query), "
+                    "WEB_SEARCH(query), APP_SEARCH(app_name,query) seulement si l'application "
+                    "Android installée prend en charge la recherche Android, "
                     "DEVICE_INFO(kind storage/battery), READ_CALENDAR(period THIS_WEEK/NEXT_WEEK/"
                     "TODAY/TOMORROW/NEXT_7_DAYS), "
                     "SCREENSHOT, SET_ALARM(hour,minute), POWER_DIALOG, ou SEQUENCE avec 2 à 4 étapes "
@@ -940,11 +941,11 @@ def _validate_model_step(payload: Any, message: str) -> AndroidAction | None:
         query = parameters.get("query")
         if (
             isinstance(app, str)
-            and app.casefold() in {"amazon", "youtube", "youtube music"}
+            and 0 < len(app.strip()) <= 60
             and isinstance(query, str) and 0 < len(query.strip()) <= 120
         ):
             return AndroidAction(
-                "APP_SEARCH", {"app_name": app.casefold(), "query": query.strip()}
+                "APP_SEARCH", {"app_name": app.strip(), "query": query.strip()}
             )
     elif action == "READ_CALENDAR" and parameters.get("period") in {
         "THIS_WEEK", "NEXT_WEEK", "TODAY", "TOMORROW", "NEXT_7_DAYS"

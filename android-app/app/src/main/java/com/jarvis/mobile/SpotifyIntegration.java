@@ -112,7 +112,7 @@ final class SpotifyIntegration {
             pendingServer = server;
         }
         Thread listener = new Thread(
-                () -> waitForAuthorization(server, redirectUri, callback),
+                () -> waitForAuthorization(server, redirectUri, state, callback),
                 "jarvis-spotify-oauth");
         listener.setDaemon(true);
         listener.start();
@@ -130,25 +130,27 @@ final class SpotifyIntegration {
 
     static String completeAuthorization(Context context, Uri callback) throws Exception {
         SharedPreferences prefs = preferences(context);
-        String error = callback.getQueryParameter("error");
-        if (error != null) {
-            clearPendingAuthorization(prefs);
-            throw new IOException("Spotify a refusé la connexion : " + error);
-        }
         String expectedState = prefs.getString(KEY_STATE, "");
         String receivedState = callback.getQueryParameter("state");
         String redirectUri = prefs.getString(KEY_REDIRECT_URI, "");
-        Uri expectedRedirect = Uri.parse(redirectUri);
         if (expectedState.isEmpty()
                 || receivedState == null
                 || !MessageDigest.isEqual(
                         expectedState.getBytes(StandardCharsets.US_ASCII),
-                        receivedState.getBytes(StandardCharsets.US_ASCII))
-                || !"http".equals(callback.getScheme())
+                        receivedState.getBytes(StandardCharsets.US_ASCII))) {
+            throw new SecurityException("Réponse Spotify obsolète ou invalide; recommencez la connexion.");
+        }
+        Uri expectedRedirect = Uri.parse(redirectUri);
+        if (!"http".equals(callback.getScheme())
                 || !"127.0.0.1".equals(callback.getHost())
                 || callback.getPort() != expectedRedirect.getPort()) {
             clearPendingAuthorization(prefs);
             throw new SecurityException("Réponse Spotify invalide; recommencez la connexion.");
+        }
+        String error = callback.getQueryParameter("error");
+        if (error != null) {
+            clearPendingAuthorization(prefs);
+            throw new IOException("Spotify a refusé la connexion : " + error);
         }
         String code = callback.getQueryParameter("code");
         String verifier = prefs.getString(KEY_VERIFIER, "");
@@ -175,7 +177,7 @@ final class SpotifyIntegration {
     }
 
     private static void waitForAuthorization(
-            ServerSocket server, String redirectUri, Consumer<Uri> callback) {
+            ServerSocket server, String redirectUri, String state, Consumer<Uri> callback) {
         try (ServerSocket listening = server; Socket socket = listening.accept()) {
             socket.setSoTimeout(10_000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(
@@ -187,14 +189,14 @@ final class SpotifyIntegration {
             }
             if (requestLine == null || !requestLine.startsWith("GET /?")) {
                 writeBrowserResponse(socket, false);
-                callback.accept(Uri.parse(redirectUri + "/?error=callback_failed"));
+                callback.accept(callbackErrorUri(redirectUri, state));
                 return;
             }
             int queryStart = 6;
             int queryEnd = requestLine.indexOf(' ', queryStart);
             if (queryEnd <= queryStart) {
                 writeBrowserResponse(socket, false);
-                callback.accept(Uri.parse(redirectUri + "/?error=callback_failed"));
+                callback.accept(callbackErrorUri(redirectUri, state));
                 return;
             }
             String query = requestLine.substring(queryStart, queryEnd);
@@ -202,8 +204,9 @@ final class SpotifyIntegration {
             writeBrowserResponse(socket, true);
             callback.accept(callbackUri);
         } catch (IOException exception) {
-            cancelAuthorizationFromListener(server);
-            callback.accept(Uri.parse(redirectUri + "/?error=callback_failed"));
+            if (cancelAuthorizationFromListener(server)) {
+                callback.accept(callbackErrorUri(redirectUri, state));
+            }
         } finally {
             synchronized (SpotifyIntegration.class) {
                 if (pendingServer == server) pendingServer = null;
@@ -228,9 +231,15 @@ final class SpotifyIntegration {
         output.flush();
     }
 
-    private static void cancelAuthorizationFromListener(ServerSocket server) {
+    private static Uri callbackErrorUri(String redirectUri, String state) {
+        return Uri.parse(redirectUri + "/?error=callback_failed&state=" + state);
+    }
+
+    private static boolean cancelAuthorizationFromListener(ServerSocket server) {
         synchronized (SpotifyIntegration.class) {
-            if (pendingServer == server) pendingServer = null;
+            if (pendingServer != server) return false;
+            pendingServer = null;
+            return true;
         }
     }
 

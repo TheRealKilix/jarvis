@@ -2736,8 +2736,8 @@ public class MainActivity extends Activity {
         LinearLayout apps = settingsCard();
         apps.addView(label("Applications installées", 15, TEXT, Typeface.BOLD));
         TextView appsDescription = label(
-                "Parcourez les applications lançables et choisissez l’application musicale "
-                        + "ou le navigateur utilisé par JARVIS.",
+                "Parcourez et ouvrez les applications installées. Les actions dans une app "
+                        + "dépendent de ses intents Android ou de son API officielle.",
                 12, MUTED, Typeface.NORMAL);
         LinearLayout.LayoutParams appsDescriptionParams = fullWidth();
         appsDescriptionParams.topMargin = dp(5);
@@ -2787,7 +2787,9 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams spotifyNoteParams = fullWidth();
         spotifyNoteParams.topMargin = dp(5);
         integrations.addView(spotifyNote, spotifyNoteParams);
-        if (SpotifyIntegration.isConnected(this)) {
+        boolean spotifyConnected = SpotifyIntegration.isConnected(this);
+        String spotifyClientId = SpotifyIntegration.clientId(this);
+        if (spotifyConnected) {
             TextView accountStatus = label(
                     "Compte Spotify connecté",
                     12, ACCENT, Typeface.NORMAL);
@@ -2797,20 +2799,22 @@ public class MainActivity extends Activity {
             addSettingsAction(
                     integrations, "Dissocier Spotify",
                     view -> showSpotifyDisconnectConfirmation(), true);
-        } else {
+        }
+        addSettingsAction(
+                integrations,
+                spotifyClientId.isEmpty()
+                        ? "Configurer le Client ID Spotify"
+                        : "Modifier le Client ID Spotify",
+                view -> showSpotifyClientIdEditor(),
+                false);
+        if (!spotifyConnected && !spotifyClientId.isEmpty()) {
             addSettingsAction(
                     integrations,
-                    SpotifyIntegration.clientId(this).isEmpty()
-                            ? "Configurer et lier Spotify"
-                            : "Lier mon compte Spotify",
-                    view -> {
-                        if (SpotifyIntegration.clientId(this).isEmpty()) {
-                            showSpotifyClientIdEditor();
-                        } else {
-                            beginSpotifyAuthorization();
-                        }
-                    },
+                    "Lier mon compte Spotify",
+                    view -> beginSpotifyAuthorization(),
                     true);
+        }
+        if (!spotifyClientId.isEmpty() || !spotifyConnected) {
             TextView redirect = label(
                     "Dans votre application Spotify Developer, ajoutez cette Redirect URI "
                             + "de boucle locale : " + SpotifyIntegration.REDIRECT_URI
@@ -2950,9 +2954,9 @@ public class MainActivity extends Activity {
         content.setPadding(dp(20), dp(12), dp(20), dp(30));
         content.addView(label("Applications", 28, TEXT, Typeface.BOLD));
         TextView explanation = label(
-                "JARVIS peut ouvrir les applications installées. Les intégrations affichées "
-                        + "sont limitées aux recherches Web et au contrôle média Android. "
-                        + "Pour lecture/pause, activez l’accès multimédia dans Contrôle Android.",
+                "JARVIS peut ouvrir les applications lançables. Une recherche ou une action "
+                        + "dans une app n’est possible que si celle-ci expose une intégration "
+                        + "Android; les actions sensibles restent à confirmer.",
                 13, MUTED, Typeface.NORMAL);
         LinearLayout.LayoutParams explanationParams = fullWidth();
         explanationParams.topMargin = dp(6);
@@ -3190,11 +3194,12 @@ public class MainActivity extends Activity {
         editor.setSingleLine(true);
         String current = SpotifyIntegration.clientId(this);
         if (!current.isEmpty()) editor.setText(current);
-        showCustomEditor("Configurer Spotify", editor, "Continuer", () -> {
+        showCustomEditor("Identifiant client Spotify", editor, "Enregistrer", () -> {
             try {
                 SpotifyIntegration.setClientId(this, editor.getText().toString());
                 dismissCustomModal();
-                beginSpotifyAuthorization();
+                buildSettingsScreen();
+                showToast("Client ID Spotify enregistré. Vous pouvez maintenant lier votre compte.");
             } catch (IllegalArgumentException exception) {
                 if (customModalError != null) {
                     customModalError.setText(exception.getMessage());

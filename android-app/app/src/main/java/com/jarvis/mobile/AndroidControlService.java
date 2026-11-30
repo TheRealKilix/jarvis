@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -516,8 +517,13 @@ public final class AndroidControlService extends Service {
             throw new IllegalArgumentException(
                     "Cette recherche dans une application n’est pas prise en charge.");
         }
-        String appLabel;
-        String appSearchUrl;
+        ResolveInfo app = findBestLauncherMatch(appName);
+        if (app == null) {
+            throw new IllegalArgumentException(
+                    "Aucune application installée ne correspond à « " + appName + " ».");
+        }
+        String appLabel = String.valueOf(app.loadLabel(getPackageManager()));
+        String appSearchUrl = null;
         if (appName.equals("amazon")) {
             appLabel = "Amazon";
             appSearchUrl = "https://www.amazon.fr/s?k=" + Uri.encode(query);
@@ -528,19 +534,25 @@ public final class AndroidControlService extends Service {
         } else if (appName.equals("youtube music")) {
             appLabel = "YouTube Music";
             appSearchUrl = "https://music.youtube.com/search?q=" + Uri.encode(query);
+        }
+        Intent search;
+        if (appSearchUrl != null) {
+            search = new Intent(Intent.ACTION_VIEW, Uri.parse(appSearchUrl))
+                    .setPackage(app.activityInfo.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         } else {
-            throw new IllegalArgumentException(
-                    "La recherche dans cette application n’est pas prise en charge.");
+            search = new Intent(Intent.ACTION_SEARCH)
+                    .setPackage(app.activityInfo.packageName)
+                    .putExtra(SearchManager.QUERY, query)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (search.resolveActivity(getPackageManager()) == null) {
+                ActionResult opened = openMatchedApp(app, commandId);
+                return new ActionResult(
+                        "requires_confirmation",
+                        opened.message + " Android n’expose pas de recherche automatique "
+                                + "pour cette application; recherchez-y manuellement.");
+            }
         }
-        ResolveInfo app = findBestLauncherMatch(appLabel);
-        if (app == null) {
-            throw new IllegalArgumentException(
-                    appLabel + " n’est pas installé; aucune recherche n’a été lancée.");
-        }
-        Uri searchUri = Uri.parse(appSearchUrl);
-        Intent search = new Intent(Intent.ACTION_VIEW, searchUri)
-                .setPackage(app.activityInfo.packageName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return openDestination(
                 search, "Recherche dans " + appLabel + " pour « " + query + " »", commandId);
     }
