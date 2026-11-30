@@ -324,6 +324,21 @@ def test_gemma_can_search_other_apps_only_through_android_search_intents():
     assert action.parameters == {"app_name": "VLC", "query": "un film"}
 
 
+def test_gemma_rejects_invalid_generic_app_search_parameters():
+    for parameters in (
+        {"app_name": "VLC", "query": ""},
+        {"app_name": "V" * 61, "query": "un film"},
+    ):
+        action = classify_android_action(
+            "Cherche un film dans une application",
+            lambda *args, **kwargs: json.dumps(
+                {"action": "APP_SEARCH", "parameters": parameters}
+            ),
+            "gemma3:4b",
+        )
+        assert action is None
+
+
 def test_gemma_cannot_return_unapproved_actions_or_invalid_volume():
     for payload in (
         {"action": "SEND_SMS", "parameters": {"message": "hello"}},
